@@ -99,6 +99,31 @@ pub fn fetch(url: &str) -> Result<FetchedPage> {
     })
 }
 
+/// Fetch raw bytes (for images / stylesheets). Returns the final URL
+/// after redirects and the body bytes.
+pub fn fetch_bytes(url: &str) -> Result<(String, Vec<u8>)> {
+    let parsed = Url::parse(url).with_context(|| format!("invalid URL: {url}"))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        bail!("unsupported scheme `{}`", parsed.scheme());
+    }
+    use ureq::ResponseExt;
+    let mut resp = agent()
+        .get(parsed.as_str())
+        .header("User-Agent", USER_AGENT)
+        .header("Accept", "*/*")
+        .call()
+        .with_context(|| format!("request failed: {url}"))?;
+    let final_url = resp.get_uri().to_string();
+    let mut bytes = resp
+        .body_mut()
+        .read_to_vec()
+        .context("reading response body")?;
+    if bytes.len() > MAX_BODY_BYTES {
+        bytes.truncate(MAX_BODY_BYTES);
+    }
+    Ok((final_url, bytes))
+}
+
 fn pick_encoding(content_type: Option<&str>, bytes: &[u8]) -> &'static Encoding {
     if let Some(ct) = content_type
         && let Some(enc) = charset_from_content_type(ct)

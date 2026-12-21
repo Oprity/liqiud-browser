@@ -64,6 +64,12 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Render a page with the pure-Rust engine and print the layout
+    /// tree (boxes, positions, text runs) instead of reading it.
+    Render {
+        /// The URL to render.
+        url: String,
+    },
 }
 
 fn parse_engine(s: &str) -> Result<Engine, String> {
@@ -83,6 +89,26 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> anyhow::Result<()> {
+    if let Some(Command::Render { url }) = &cli.command {
+        let page = liqiud::engine::load(url)?;
+        let styles = liqiud::engine::compute_styles(&page.dom, &page.css, 1100.0);
+        let layout = liqiud::engine::layout_document(
+            &page.dom,
+            &styles,
+            1100.0,
+            &liqiud::engine::layout::ApproxMeasurer,
+        );
+        println!(
+            "{} — {} ({} CSS rules, {} images)",
+            page.title,
+            page.url,
+            page.css.rules.len(),
+            page.images.len()
+        );
+        println!("layout: {} x {} px", layout.width, layout.height);
+        print_layout(&layout.root, 0);
+        return Ok(());
+    }
     if let Some(Command::Search {
         query,
         engine,
@@ -126,6 +152,25 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             }
             Ok(())
         }
+    }
+}
+
+fn print_layout(box_: &liqiud::engine::layout::LayoutBox, depth: usize) {
+    let indent = "  ".repeat(depth);
+    let text: Vec<&str> = box_.text_runs.iter().map(|r| r.text.as_str()).collect();
+    println!(
+        "{indent}{} x={:.0} y={:.0} w={:.0} h={:.0} display={} runs={} {}",
+        box_.tag,
+        box_.x,
+        box_.y,
+        box_.width,
+        box_.height,
+        box_.style.display,
+        box_.text_runs.len(),
+        text.join(" ").chars().take(60).collect::<String>()
+    );
+    for child in &box_.children {
+        print_layout(child, depth + 1);
     }
 }
 

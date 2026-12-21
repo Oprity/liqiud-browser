@@ -65,19 +65,27 @@ liqiud> open 3          (visit link #3)
 liqiud> engine bing     help             quit
 ```
 
-## GUI
+## GUI — 100% Rust rendering engine
 
-`liqiud-gui` (feature `gui`) has a modern dark chrome (address pill,
-back/forward/reload/home, loading spinner, status bar) and two modes:
+`liqiud-gui` (feature `gui`) renders pages with Liqiud's own
+engine, written entirely in Rust:
 
-- **Web** (default): a real Chromium engine (WebView2 via `wry`)
-  embedded in the window. Google search, JavaScript, animations and
-  full page layout all work — e.g. https://botuptime.net/ renders
-  exactly as in a normal browser.
-- **Reader**: the pure-Rust reader (fetch + extract + render as
-  text). Used automatically if WebView2 is unavailable.
+- **DOM** parsed from HTML (html5ever), **CSS** parsed from
+  `<style>` and linked stylesheets, **cascade** with specificity
+- **Layout**: block flow, inline text wrapping, flex, grid, tables,
+  absolute overlays
+- **Painting** with egui: backgrounds, borders, images (fetched and
+  decoded in Rust), and **CSS animations** (`@keyframes` opacity /
+  translate) evaluated live
 
-Web mode needs the WebView2 Runtime (bundled with Edge on Windows).
+No Chromium, no WebView, no JavaScript execution — pages render
+from their static HTML/CSS. Scripts are not run, so JS-driven
+content (e.g. Google's results page) is read via the search
+fallback chain instead. Inspect the layout headlessly:
+
+```bash
+liqiud render https://botuptime.net/   # prints the layout tree
+```
 
 ## Architecture
 
@@ -89,13 +97,15 @@ Web mode needs the WebView2 Runtime (bundled with Edge on Windows).
 | `src/search.rs` | Google/Brave/Bing/DuckDuckGo search-result parsing |
 | `src/browser.rs` | History (back/forward/reload) + page cache |
 | `src/main.rs` | CLI + REPL |
-| `src/bin/gui.rs` | egui GUI (WebView2 Web mode + Reader mode) |
+| `src/engine/*` | Pure-Rust rendering engine: DOM, CSS, styles, layout, page loading |
+| `src/bin/gui.rs` | egui GUI over the Rust engine |
 
 ## Limitations
 
-- **No JavaScript execution** — JS-heavy sites render as their
-  static HTML shell. That's why search falls back to engines that
-  serve parseable HTML.
+- **No JavaScript execution** — pages render from static HTML/CSS
+  (layout, styling, images, CSS animations). JS-driven content is
+  not run; that's why search falls back to engines that serve
+  parseable HTML.
 - No cookies persistence, no images rendering (listed as alt text +
   URL), no forms, no CSS layout. This is a *reader* browser, not a
   full rendering engine.

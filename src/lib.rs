@@ -8,12 +8,14 @@
 
 pub mod addr;
 pub mod browser;
+pub mod engine;
 pub mod fetch;
 pub mod html;
 pub mod search;
 
 pub use addr::{Engine, Resolved, resolve};
 pub use browser::Browser;
+pub use engine::{Layout, LoadedPage, TextMeasurer, load as load_page};
 pub use fetch::{FetchedPage, fetch};
 pub use html::{Block, Image, Link, Page, extract_page};
 pub use search::{SearchOutcome, SearchResult, search};
