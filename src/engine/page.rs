@@ -40,11 +40,17 @@ pub fn load(url: &str) -> Result<LoadedPage> {
         let Ok(resolved) = base.join(&href) else {
             continue;
         };
-        // One retry: a transient failure must not lose the stylesheet.
-        let bytes = fetch::fetch_bytes(resolved.as_str())
-            .or_else(|_| fetch::fetch_bytes(resolved.as_str()))
-            .map(|(_, b)| b);
-        if let Ok(bytes) = bytes {
+        // Up to three attempts: a transient failure must not lose
+        // the stylesheet (a missing stylesheet = an unstyled page).
+        let mut bytes = None;
+        for _ in 0..3 {
+            if let Ok((_, b)) = fetch::fetch_bytes(resolved.as_str()) {
+                bytes = Some(b);
+                break;
+            }
+        }
+        let bytes = bytes.or_else(|| fetch::fetch(resolved.as_str()).ok().map(|f| f.body.into_bytes()));
+        if let Some(bytes) = bytes {
             if let Ok(text) = String::from_utf8(bytes) {
                 merge(&mut sheet, parse_stylesheet(&text));
             }

@@ -271,10 +271,42 @@ impl eframe::App for App {
                     paint_layout(ui, layout, &page, &mut self.textures);
                 });
             } else {
-                ui.heading("Liqiud");
-                ui.label("A web browser rendered by a pure-Rust engine: HTML + CSS + layout + painting. No Chromium, no JavaScript.");
-                ui.label("Type a URL (botuptime.net) or a search query in the address bar.");
-                ui.label("Pages render from their static HTML/CSS — scripts are not executed.");
+                ui.vertical_centered(|ui| {
+                    ui.add_space(60.0);
+                    ui.heading(egui::RichText::new("Liqiud").size(48.0).color(ACCENT));
+                    ui.label(egui::RichText::new("A web browser rendered by a pure-Rust engine").size(16.0).color(egui::Color32::from_gray(170)));
+                    ui.add_space(24.0);
+                    ui.horizontal(|ui| {
+                        let resp = ui.add(
+                            egui::TextEdit::singleline(&mut self.address)
+                                .hint_text("Search Google or type a URL…")
+                                .desired_width(420.0),
+                        );
+                        if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            let a = self.address.clone();
+                            self.navigate(&a);
+                        }
+                        if ui.button(egui::RichText::new("Search").color(egui::Color32::WHITE)).clicked() {
+                            let a = self.address.clone();
+                            self.navigate(&a);
+                        }
+                    });
+                    ui.add_space(20.0);
+                    ui.horizontal(|ui| {
+                        for (label, url) in [
+                            ("Example", "https://example.com"),
+                            ("Bot Uptime", "https://botuptime.net/"),
+                            ("Rust", "https://www.rust-lang.org"),
+                            ("Wikipedia", "https://en.wikipedia.org"),
+                        ] {
+                            if ui.button(label).clicked() {
+                                self.navigate(url);
+                            }
+                        }
+                    });
+                    ui.add_space(24.0);
+                    ui.label(egui::RichText::new("HTML + CSS + layout + painting in Rust. No Chromium, no JavaScript — scripts are not executed.").size(13.0).color(egui::Color32::from_gray(130)));
+                });
             }
         });
         if let Some(url) = clicked {
@@ -497,23 +529,29 @@ fn paint_box(
 }
 
 fn main() -> eframe::Result {
+    let initial_url = std::env::args().nth(1);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1100.0, 780.0])
+            .with_inner_size([1900.0, 1000.0])
             .with_title("Liqiud"),
         ..Default::default()
     };
     eframe::run_native(
         "Liqiud",
         options,
-        Box::new(|cc| {
+        Box::new(move |cc| {
             let mut visuals = egui::Visuals::dark();
             visuals.window_corner_radius = egui::CornerRadius::same(10);
             visuals.widgets.noninteractive.corner_radius = egui::CornerRadius::same(8);
             visuals.widgets.active.corner_radius = egui::CornerRadius::same(8);
             visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(8);
             cc.egui_ctx.set_visuals(visuals);
-            Ok(Box::new(App::new()))
+            let mut app = App::new();
+            if let Some(url) = initial_url {
+                app.address = url.clone();
+                app.navigate(&url);
+            }
+            Ok(Box::new(app))
         }),
     )
 }
