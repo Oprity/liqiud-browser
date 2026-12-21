@@ -67,9 +67,17 @@ liqiud> engine bing     help             quit
 
 ## GUI
 
-`liqiud-gui` (feature `gui`) shows an address bar, back/forward/
-reload, and the same readable rendering with clickable links and
-search results. Navigation runs in a worker thread.
+`liqiud-gui` (feature `gui`) has a modern dark chrome (address pill,
+back/forward/reload/home, loading spinner, status bar) and two modes:
+
+- **Web** (default): a real Chromium engine (WebView2 via `wry`)
+  embedded in the window. Google search, JavaScript, animations and
+  full page layout all work — e.g. https://botuptime.net/ renders
+  exactly as in a normal browser.
+- **Reader**: the pure-Rust reader (fetch + extract + render as
+  text). Used automatically if WebView2 is unavailable.
+
+Web mode needs the WebView2 Runtime (bundled with Edge on Windows).
 
 ## Architecture
 
@@ -81,7 +89,7 @@ search results. Navigation runs in a worker thread.
 | `src/search.rs` | Google/Brave/Bing/DuckDuckGo search-result parsing |
 | `src/browser.rs` | History (back/forward/reload) + page cache |
 | `src/main.rs` | CLI + REPL |
-| `src/bin/gui.rs` | egui GUI |
+| `src/bin/gui.rs` | egui GUI (WebView2 Web mode + Reader mode) |
 
 ## Limitations
 

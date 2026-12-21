@@ -20,7 +20,7 @@ required-features = ["gui"]
 
 [features]
 default = []
-gui = ["dep:eframe", "dep:egui"]
+gui = ["dep:eframe", "dep:egui", "dep:wry"]
 
 [dependencies]
 anyhow = "1"
@@ -35,6 +35,7 @@ ureq = { version = "3", features = ["rustls"] }
 
 eframe = { version = "0.33", optional = true }
 egui = { version = "0.33", optional = true }
+wry = { version = "0.55", optional = true }
 
 [profile.release]
 opt-level = 3
