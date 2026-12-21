@@ -267,7 +267,9 @@ impl eframe::App for App {
                 ui.heading(&page.title);
                 ui.label(egui::RichText::new(&page.url).color(egui::Color32::GRAY));
                 ui.separator();
-                paint_layout(ui, layout, &page, &mut self.textures);
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    paint_layout(ui, layout, &page, &mut self.textures);
+                });
             } else {
                 ui.heading("Liqiud");
                 ui.label("A web browser rendered by a pure-Rust engine: HTML + CSS + layout + painting. No Chromium, no JavaScript.");
@@ -431,6 +433,12 @@ fn paint_box(
     ui: &egui::Ui,
 ) {
     if box_.style.visibility == "hidden" {
+        return;
+    }
+    // Absolutely positioned boxes (menus, popups, decorations) are
+    // placed by JS/CSS offsets this engine does not resolve; painting
+    // them at flow position only creates overlap. Skip them.
+    if box_.style.position == "absolute" || box_.style.position == "fixed" {
         return;
     }
     let (dx, dy, opacity) = animation_offset(&box_.style, &page.css.keyframes, time);

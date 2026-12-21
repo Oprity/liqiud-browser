@@ -40,7 +40,11 @@ pub fn load(url: &str) -> Result<LoadedPage> {
         let Ok(resolved) = base.join(&href) else {
             continue;
         };
-        if let Ok((_, bytes)) = fetch::fetch_bytes(resolved.as_str()) {
+        // One retry: a transient failure must not lose the stylesheet.
+        let bytes = fetch::fetch_bytes(resolved.as_str())
+            .or_else(|_| fetch::fetch_bytes(resolved.as_str()))
+            .map(|(_, b)| b);
+        if let Ok(bytes) = bytes {
             if let Ok(text) = String::from_utf8(bytes) {
                 merge(&mut sheet, parse_stylesheet(&text));
             }

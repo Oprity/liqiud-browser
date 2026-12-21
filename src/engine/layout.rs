@@ -267,7 +267,7 @@ fn layout_flow(
                     );
                 }
                 let margin_top = child_style.margin.top.resolve(content_w);
-                let child_box = layout_element(
+                let mut child_box = layout_element(
                     child_el,
                     &child_style,
                     map,
@@ -277,6 +277,13 @@ fn layout_flow(
                     cursor_y,
                     measurer,
                 );
+                // Inline-level boxes (inline-flex, inline-block) shrink
+                // to their content instead of filling the line.
+                if matches!(child_style.display.as_str(), "inline-flex" | "inline-block")
+                    && matches!(child_style.width, Length::Auto)
+                {
+                    child_box.width = content_width(&child_box).max(0.0);
+                }
                 cursor_y +=
                     margin_top + child_box.height + child_style.margin.bottom.resolve(content_w);
                 boxed.children.push(child_box);
