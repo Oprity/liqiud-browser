@@ -41,6 +41,28 @@ impl Length {
         v.parse::<f32>().ok().map(Length::Px)
     }
 
+    /// Parse a length that may use viewport units (`vw`) or
+    /// `clamp(min, preferred, max)`. Falls back to plain `parse`.
+    pub fn parse_with_viewport(value: &str, viewport_width: f32) -> Option<Length> {
+        let v = value.trim();
+        if let Some(inner) = v.strip_prefix("clamp(").and_then(|s| s.strip_suffix(')')) {
+            let parts: Vec<&str> = inner.split(',').collect();
+            if parts.len() == 3 {
+                let lo = Self::parse_with_viewport(parts[0], viewport_width)?;
+                let pref = Self::parse_with_viewport(parts[1], viewport_width)?;
+                let hi = Self::parse_with_viewport(parts[2], viewport_width)?;
+                let lo_px = lo.resolve(viewport_width);
+                let pref_px = pref.resolve(viewport_width);
+                let hi_px = hi.resolve(viewport_width);
+                return Some(Length::Px(pref_px.clamp(lo_px, hi_px)));
+            }
+        }
+        if let Some(num) = v.strip_suffix("vw") {
+            return num.trim().parse::<f32>().ok().map(|n| Length::Px(n * viewport_width / 100.0));
+        }
+        Self::parse(v)
+    }
+
     pub fn resolve(&self, basis: f32) -> f32 {
         match self {
             Length::Px(v) => *v,
@@ -107,6 +129,11 @@ pub struct ComputedStyle {
     pub animation: Option<Animation>,
     pub visibility: String,
     pub overflow: String,
+    /// First gradient stop, used when `background-clip: text` makes
+    /// the text itself the gradient (text would otherwise be
+    /// painted transparent/invisible).
+    pub text_gradient_color: Option<[u8; 4]>,
+    pub clip_text: bool,
 }
 
 impl Default for ComputedStyle {
@@ -140,6 +167,8 @@ impl Default for ComputedStyle {
             animation: None,
             visibility: "visible".into(),
             overflow: "visible".into(),
+            text_gradient_color: None,
+            clip_text: false,
         }
     }
 }
@@ -163,6 +192,8 @@ pub fn compute_styles(
         root,
         &mut Vec::new(),
         16.0,
+        [0, 0, 0, 255],
+        1.3,
         true,
         true,
         sheet,
@@ -177,6 +208,8 @@ fn walk(
     el: &Element,
     ancestors: &mut Vec<Ancestor>,
     parent_font_size: f32,
+    parent_color: [u8; 4],
+    parent_line_height: f32,
     first_child: bool,
     last_child: bool,
     sheet: &Stylesheet,
@@ -186,7 +219,7 @@ fn walk(
 ) {
     let id = *next_id;
     *next_id += 1;
-    let mut style = ua_style(el, parent_font_size);
+    let mut style = ua_style(el, parent_font_size, parent_color, parent_line_height);
     apply_cascade(
         el,
         ancestors,
@@ -198,7 +231,7 @@ fn walk(
     );
     if let Some(inline) = el.attr("style") {
         for decl in css::parse_declarations(inline) {
-            apply_declaration(&mut style, &decl);
+            apply_declaration(&mut style, &decl, viewport_width);
         }
     }
     out.push((id, style.clone()));
@@ -221,6 +254,8 @@ fn walk(
                 child_el,
                 ancestors,
                 style.font_size,
+                style.color,
+                style.line_height,
                 is_first,
                 is_last,
                 sheet,
@@ -234,8 +269,18 @@ fn walk(
     ancestors.pop();
 }
 
-fn ua_style(el: &Element, parent_font_size: f32) -> ComputedStyle {
+fn ua_style(
+    el: &Element,
+    parent_font_size: f32,
+    parent_color: [u8; 4],
+    parent_line_height: f32,
+) -> ComputedStyle {
     let mut s = ComputedStyle::default();
+    // Inherited properties: children start from the parent's values,
+    // not from the 16px/black defaults.
+    s.font_size = parent_font_size;
+    s.color = parent_color;
+    s.line_height = parent_line_height;
     match el.tag.as_str() {
         "head" | "script" | "style" | "template" | "title" | "meta" | "link" => {
             s.display = "none".into()
@@ -300,7 +345,7 @@ fn apply_cascade(
     matched.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
     for (_, _, decls) in matched {
         for decl in decls {
-            apply_declaration(style, decl);
+            apply_declaration(style, decl, viewport_width);
         }
     }
 }
@@ -386,15 +431,25 @@ fn matches_compound(
     true
 }
 
-fn apply_declaration(style: &mut ComputedStyle, decl: &Declaration) {
+fn apply_declaration(style: &mut ComputedStyle, decl: &Declaration, viewport_width: f32) {
     let v = decl.value.trim();
     match decl.name.as_str() {
         "display" => style.display = v.to_ascii_lowercase(),
         "position" => style.position = v.to_ascii_lowercase(),
-        "width" => style.width = Length::parse(v).unwrap_or(Length::Auto),
-        "height" => style.height = Length::parse(v).unwrap_or(Length::Auto),
-        "max-width" => style.max_width = Length::parse(v).unwrap_or(Length::Auto),
-        "min-height" => style.min_height = Length::parse(v).unwrap_or(Length::Auto),
+        "width" => {
+            style.width = parse_len_em(v, style.font_size, viewport_width).unwrap_or(Length::Auto)
+        }
+        "height" => {
+            style.height = parse_len_em(v, style.font_size, viewport_width).unwrap_or(Length::Auto)
+        }
+        "max-width" => {
+            style.max_width =
+                parse_len_em(v, style.font_size, viewport_width).unwrap_or(Length::Auto)
+        }
+        "min-height" => {
+            style.min_height =
+                parse_len_em(v, style.font_size, viewport_width).unwrap_or(Length::Auto)
+        }
         "margin" => style.margin = parse_sides(v),
         "margin-top" => style.margin.top = Length::parse(v).unwrap_or(Length::Px(0.0)),
         "margin-right" => style.margin.right = Length::parse(v).unwrap_or(Length::Px(0.0)),
@@ -413,17 +468,24 @@ fn apply_declaration(style: &mut ComputedStyle, decl: &Declaration) {
             }
         }
         "background" | "background-color" => {
-            if let Some(c) = parse_color(v) {
+            if v.contains("gradient(") {
+                // Gradient text: remember the first color stop so
+                // `background-clip: text` text stays visible.
+                if let Some(c) = first_gradient_color(v) {
+                    style.text_gradient_color = Some(c);
+                }
+            } else if let Some(c) = parse_color(v) {
                 style.background = Some(c);
             }
         }
+        "background-clip" => style.clip_text = v.eq_ignore_ascii_case("text"),
         "color" => {
             if let Some(c) = parse_color(v) {
                 style.color = c;
             }
         }
         "font-size" => {
-            if let Some(Length::Px(px)) = Length::parse(v) {
+            if let Some(Length::Px(px)) = Length::parse_with_viewport(v, viewport_width) {
                 style.font_size = px;
             } else if let Some(em) = v.strip_suffix("em").and_then(|n| n.parse::<f32>().ok()) {
                 style.font_size *= em;
@@ -445,26 +507,11 @@ fn apply_declaration(style: &mut ComputedStyle, decl: &Declaration) {
         "justify-content" => style.justify_content = v.to_ascii_lowercase(),
         "align-items" => style.align_items = v.to_ascii_lowercase(),
         "gap" => {
-            style.gap =
-                Length::parse(v.split_whitespace().next().unwrap_or("0")).unwrap_or(Length::Px(0.0))
+            style.gap = Length::parse_with_viewport(v.split_whitespace().next().unwrap_or("0"), viewport_width)
+                .unwrap_or(Length::Px(0.0))
         }
         "grid-template-columns" => {
-            style.grid_columns = v
-                .split_whitespace()
-                .filter_map(|t| {
-                    if let Some(n) = t.strip_prefix("repeat(") {
-                        // repeat(N, 1fr) -> N flexible columns
-                        let inner = n.trim_end_matches(')');
-                        let count: usize = inner.split(',').next()?.trim().parse().ok()?;
-                        Some(vec![Length::Pct(100.0 / count as f32); count])
-                    } else if t == "1fr" {
-                        Some(vec![Length::Pct(100.0)])
-                    } else {
-                        Length::parse(t).map(|l| vec![l])
-                    }
-                })
-                .flatten()
-                .collect();
+            style.grid_columns = parse_grid_columns(v);
         }
         "border-radius" => {
             style.border_radius = v
@@ -514,6 +561,16 @@ fn apply_declaration(style: &mut ComputedStyle, decl: &Declaration) {
         "overflow" => style.overflow = v.to_ascii_lowercase(),
         _ => {}
     }
+}
+
+/// Parse a length resolving `em` against the element's font size
+/// (plain `Length::parse` treats `em` as raw px, which shrinks
+/// `max-width: 26em` to 26px).
+fn parse_len_em(value: &str, font_size: f32, viewport_width: f32) -> Option<Length> {
+    if let Some(num) = value.trim().strip_suffix("em") {
+        return num.trim().parse::<f32>().ok().map(|n| Length::Px(n * font_size));
+    }
+    Length::parse_with_viewport(value, viewport_width)
 }
 
 fn parse_sides(value: &str) -> Sides {
@@ -603,6 +660,92 @@ fn parse_animation(value: &str) -> Option<Animation> {
 
 /// Parse a CSS color into RGBA. Supports #rgb, #rrggbb, #rrggbbaa,
 /// rgb()/rgba(), and a small set of named colors.
+/// Parse `grid-template-columns` into lengths, normalizing `fr`
+/// tracks (including `minmax(0, Xfr)`) to percentage shares.
+fn parse_grid_columns(v: &str) -> Vec<Length> {
+    // Split on top-level whitespace (respecting parentheses).
+    let mut tokens: Vec<String> = Vec::new();
+    let mut depth: usize = 0;
+    let mut cur = String::new();
+    for c in v.chars() {
+        match c {
+            '(' => {
+                depth += 1;
+                cur.push(c);
+            }
+            ')' => {
+                depth = depth.saturating_sub(1);
+                cur.push(c);
+            }
+            c if c.is_whitespace() && depth == 0 => {
+                if !cur.is_empty() {
+                    tokens.push(std::mem::take(&mut cur));
+                }
+            }
+            _ => cur.push(c),
+        }
+    }
+    if !cur.is_empty() {
+        tokens.push(cur);
+    }
+    // Expand repeat(N, ...) into N copies of its inner track.
+    let mut expanded: Vec<String> = Vec::new();
+    for t in tokens {
+        if let Some(inner) = t.strip_prefix("repeat(").and_then(|s| s.strip_suffix(')')) {
+            let mut parts = inner.splitn(2, ',');
+            if let (Some(count), Some(track)) = (parts.next(), parts.next()) {
+                if let Ok(n) = count.trim().parse::<usize>() {
+                    for _ in 0..n {
+                        expanded.push(track.trim().to_string());
+                    }
+                    continue;
+                }
+            }
+        }
+        expanded.push(t);
+    }
+    // Resolve each track: fr -> share, otherwise a plain length.
+    enum Track {
+        Fr(f32),
+        Fixed(Length),
+    }
+    let mut tracks: Vec<Track> = Vec::new();
+    for t in &expanded {
+        let fr = if let Some(inner) = t.strip_prefix("minmax(").and_then(|s| s.strip_suffix(')')) {
+            inner.split(',').nth(1).and_then(|p| p.trim().strip_suffix("fr")).and_then(|n| n.parse().ok())
+        } else {
+            t.strip_suffix("fr").and_then(|n| n.parse().ok())
+        };
+        if let Some(fr) = fr {
+            tracks.push(Track::Fr(fr));
+        } else if let Some(l) = Length::parse(t) {
+            tracks.push(Track::Fixed(l));
+        }
+    }
+    let total_fr: f32 = tracks.iter().filter_map(|t| if let Track::Fr(f) = t { Some(*f) } else { None }).sum();
+    tracks
+        .into_iter()
+        .map(|t| match t {
+            Track::Fr(f) if total_fr > 0.0 => Length::Pct(f / total_fr * 100.0),
+            Track::Fr(_) => Length::Pct(100.0),
+            Track::Fixed(l) => l,
+        })
+        .collect()
+}
+
+/// First hex/rgb color stop inside a `linear-gradient(...)`.
+fn first_gradient_color(value: &str) -> Option<[u8; 4]> {
+    let start = value.find("gradient(")?;
+    let rest = &value[start..];
+    for token in rest.split(|c| c == ',' || c == '(' || c == ' ') {
+        let t = token.trim();
+        if t.starts_with('#') || t.starts_with("rgb") {
+            return parse_color(t);
+        }
+    }
+    None
+}
+
 pub fn parse_color(value: &str) -> Option<[u8; 4]> {
     let v = value.trim().to_ascii_lowercase();
     if let Some(hex) = v.strip_prefix('#') {

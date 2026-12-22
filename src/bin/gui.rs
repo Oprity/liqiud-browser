@@ -6,19 +6,22 @@
 //! no JavaScript engine — scripts are not executed.
 //!
 //! ```text
-//! cargo run --features gui --bin liqiud-gui
+//! cargo run --features gui --bin liqiud-gui [url]
 //! ```
 
 use eframe::egui;
 use liqiud::addr::{Engine, resolve};
 use liqiud::engine::layout::{Layout, LayoutBox, TextMeasurer};
 use liqiud::engine::{LoadedPage, compute_styles, layout_document, load as engine_load};
+use liqiud::fetch::fetch_bytes;
+use liqiud::profile::Profile;
 use liqiud::search::{SearchOutcome, search};
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
 const ACCENT: egui::Color32 = egui::Color32::from_rgb(64, 169, 255);
+const DOWNLOAD_EXTS: [&str; 8] = ["zip", "tar", "gz", "rar", "7z", "exe", "msi", "dmg"];
 
 struct EguiMeasurer<'a> {
     ctx: &'a egui::Context,
@@ -32,13 +35,21 @@ impl TextMeasurer for EguiMeasurer<'_> {
     }
 }
 
-enum Job {
+enum JobKind {
     Page(LoadedPage),
     Search(SearchOutcome),
     Error(String),
+    Downloaded(String),
 }
 
-struct App {
+struct Job {
+    tab_id: usize,
+    kind: JobKind,
+}
+
+#[derive(Default)]
+struct Tab {
+    id: usize,
     address: String,
     loading: bool,
     history: Vec<String>,
@@ -47,57 +58,15 @@ struct App {
     layout: Option<Layout>,
     search_result: Option<SearchOutcome>,
     error: Option<String>,
-    textures: HashMap<String, egui::TextureHandle>,
-    rx: Receiver<Job>,
-    tx: Sender<Job>,
+    status: Option<String>,
 }
 
-impl App {
-    fn new() -> Self {
-        let (tx, rx) = channel();
-        App {
-            address: String::new(),
-            loading: false,
-            history: Vec::new(),
-            history_index: None,
-            page: None,
-            layout: None,
-            search_result: None,
-            error: None,
-            textures: HashMap::new(),
-            rx,
-            tx,
+impl Tab {
+    fn new(id: usize) -> Self {
+        Tab {
+            id,
+            ..Default::default()
         }
-    }
-
-    fn navigate(&mut self, input: &str) {
-        let input = input.trim().to_string();
-        if input.is_empty() {
-            return;
-        }
-        let tx = self.tx.clone();
-        self.loading = true;
-        self.error = None;
-        self.search_result = None;
-        std::thread::spawn(move || {
-            let job = match resolve(&input, Engine::Google) {
-                None => Job::Error("empty address".into()),
-                Some(resolved) if resolved.is_search => {
-                    match search(
-                        resolved.query.as_deref().unwrap_or_default(),
-                        Engine::Google,
-                    ) {
-                        Ok(outcome) => Job::Search(outcome),
-                        Err(e) => Job::Error(format!("{e:#}")),
-                    }
-                }
-                Some(resolved) => match engine_load(&resolved.url) {
-                    Ok(page) => Job::Page(page),
-                    Err(e) => Job::Error(format!("{e:#}")),
-                },
-            };
-            let _ = tx.send(job);
-        });
     }
 
     fn push_history(&mut self, url: String) {
@@ -108,37 +77,164 @@ impl App {
         self.history_index = Some(self.history.len() - 1);
     }
 
+    fn title(&self) -> String {
+        self.page
+            .as_ref()
+            .map(|p| p.title.clone())
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| self.address.clone())
+    }
+}
+
+struct App {
+    tabs: Vec<Tab>,
+    active: usize,
+    next_id: usize,
+    profile: Profile,
+    textures: HashMap<String, egui::TextureHandle>,
+    rx: Receiver<Job>,
+    tx: Sender<Job>,
+    show_history: bool,
+    show_settings: bool,
+    import_msg: Option<String>,
+}
+
+impl App {
+    fn new() -> Self {
+        let (tx, rx) = channel();
+        App {
+            tabs: vec![Tab::new(0)],
+            active: 0,
+            next_id: 1,
+            profile: Profile::load(),
+            textures: HashMap::new(),
+            rx,
+            tx,
+            show_history: false,
+            show_settings: false,
+            import_msg: None,
+        }
+    }
+
+    fn tab_mut(&mut self) -> &mut Tab {
+        &mut self.tabs[self.active]
+    }
+
+    fn engine(&self) -> Engine {
+        match self.profile.settings.engine.as_str() {
+            "bing" => Engine::Bing,
+            "duckduckgo" => Engine::DuckDuckGo,
+            _ => Engine::Google,
+        }
+    }
+
+    fn new_tab(&mut self, url: Option<String>) {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.tabs.push(Tab::new(id));
+        self.active = self.tabs.len() - 1;
+        if let Some(url) = url {
+            self.tab_mut().address = url.clone();
+            self.navigate(&url);
+        }
+    }
+
+    fn close_tab(&mut self, idx: usize) {
+        if self.tabs.len() <= 1 {
+            self.tabs[idx] = Tab::new(self.tabs[idx].id);
+            return;
+        }
+        self.tabs.remove(idx);
+        if self.active >= self.tabs.len() {
+            self.active = self.tabs.len() - 1;
+        }
+    }
+
+    fn navigate(&mut self, input: &str) {
+        let input = input.trim().to_string();
+        if input.is_empty() {
+            return;
+        }
+        let tab_id = self.tab_mut().id;
+        let engine = self.engine();
+        let tx = self.tx.clone();
+        self.tab_mut().loading = true;
+        self.tab_mut().error = None;
+        self.tab_mut().search_result = None;
+        self.tab_mut().status = None;
+        std::thread::spawn(move || {
+            let kind = match resolve(&input, engine) {
+                None => JobKind::Error("empty address".into()),
+                Some(resolved) if resolved.is_search => {
+                    match search(
+                        resolved.query.as_deref().unwrap_or_default(),
+                        engine,
+                    ) {
+                        Ok(outcome) => JobKind::Search(outcome),
+                        Err(e) => JobKind::Error(format!("{e:#}")),
+                    }
+                }
+                Some(resolved) if is_download(&resolved.url) => download(&resolved.url),
+                Some(resolved) => match engine_load(&resolved.url) {
+                    Ok(page) => JobKind::Page(page),
+                    Err(e) => JobKind::Error(format!("{e:#}")),
+                },
+            };
+            let _ = tx.send(Job { tab_id, kind });
+        });
+    }
+
     fn go_back(&mut self) {
-        if let Some(i) = self.history_index
+        if let Some(i) = self.tab_mut().history_index
             && i > 0
         {
-            self.history_index = Some(i - 1);
-            let url = self.history[i - 1].clone();
-            self.address = url.clone();
+            let url = self.tab_mut().history[i - 1].clone();
+            self.tab_mut().history_index = Some(i - 1);
+            self.tab_mut().address = url.clone();
             self.navigate(&url);
         }
     }
 
     fn go_forward(&mut self) {
-        if let Some(i) = self.history_index
-            && i + 1 < self.history.len()
-        {
-            self.history_index = Some(i + 1);
-            let url = self.history[i + 1].clone();
-            self.address = url.clone();
+        let next = self
+            .tab_mut()
+            .history_index
+            .is_some_and(|i| i + 1 < self.tab_mut().history.len());
+        if next {
+            let i = self.tab_mut().history_index.unwrap() + 1;
+            let url = self.tab_mut().history[i].clone();
+            self.tab_mut().history_index = Some(i);
+            self.tab_mut().address = url.clone();
             self.navigate(&url);
         }
     }
 
+    fn set_zoom(&mut self, ctx: &egui::Context, zoom: f32) {
+        let zoom = zoom.clamp(0.5, 2.0);
+        if (self.profile.settings.zoom - zoom).abs() < 0.001 {
+            return;
+        }
+        self.profile.settings.zoom = zoom;
+        self.profile.save();
+        if self.tab_mut().page.is_some() {
+            self.tab_mut().layout = None;
+            self.build_layout(ctx);
+        }
+    }
+
     fn build_layout(&mut self, ctx: &egui::Context) {
-        let Some(page) = self.page.clone() else {
+        let Some(page) = self.tab_mut().page.clone() else {
             return;
         };
-        let width = ctx.viewport_rect().width().max(320.0);
+        let zoom = self.profile.settings.zoom.max(0.1);
+        let width = (ctx.viewport_rect().width() / zoom).max(320.0);
         let styles = compute_styles(&page.dom, &page.css, width);
         let measurer = EguiMeasurer { ctx };
-        self.layout = Some(layout_document(&page.dom, &styles, width, &measurer));
-        // Decode images into textures.
+        self.tab_mut().layout =
+            Some(layout_document(&page.dom, &styles, width, &measurer));
+        if !self.profile.settings.load_images {
+            return;
+        }
         for (url, bytes) in &page.images {
             if self.textures.contains_key(url) {
                 continue;
@@ -159,116 +255,367 @@ impl App {
     }
 }
 
+fn is_download(url: &str) -> bool {
+    let path = url.split('?').next().unwrap_or(url);
+    path.rsplit_once('.')
+        .is_some_and(|(_, ext)| DOWNLOAD_EXTS.contains(&ext.to_ascii_lowercase().as_str()))
+}
+
+fn download(url: &str) -> JobKind {
+    match fetch_bytes(url) {
+        Ok((_, bytes)) => {
+            let name = url
+                .split('?')
+                .next()
+                .unwrap_or(url)
+                .rsplit('/')
+                .next()
+                .filter(|n| !n.is_empty())
+                .unwrap_or("download.bin")
+                .to_string();
+            let dir = std::env::var("USERPROFILE")
+                .map(|h| std::path::PathBuf::from(h).join("Downloads"))
+                .unwrap_or_else(|_| std::path::PathBuf::from("Downloads"));
+            let _ = std::fs::create_dir_all(&dir);
+            let path = dir.join(&name);
+            match std::fs::write(&path, &bytes) {
+                Ok(()) => JobKind::Downloaded(path.display().to_string()),
+                Err(e) => JobKind::Error(format!("download failed: {e}")),
+            }
+        }
+        Err(e) => JobKind::Error(format!("download failed: {e:#}")),
+    }
+}
+
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Handle keyboard zoom shortcuts.
+        let mut zoom_delta: Option<f32> = None;
+        ctx.input(|i| {
+            if i.modifiers.ctrl || i.modifiers.command {
+                if i.key_pressed(egui::Key::Equals) || i.key_pressed(egui::Key::Plus) {
+                    zoom_delta = Some(0.1);
+                } else if i.key_pressed(egui::Key::Minus) {
+                    zoom_delta = Some(-0.1);
+                } else if i.key_pressed(egui::Key::Num0) {
+                    zoom_delta = Some(0.0);
+                }
+            }
+        });
+        if let Some(d) = zoom_delta {
+            let z = if d == 0.0 { 1.0 } else { self.profile.settings.zoom + d };
+            self.set_zoom(ctx, z);
+        }
+
         while let Ok(job) = self.rx.try_recv() {
-            self.loading = false;
-            match job {
-                Job::Page(page) => {
-                    self.push_history(page.url.clone());
-                    self.address = page.url.clone();
-                    self.page = Some(page);
-                    self.layout = None;
-                    self.build_layout(ctx);
+            let Some(tab) = self.tabs.iter_mut().find(|t| t.id == job.tab_id) else {
+                continue;
+            };
+            tab.loading = false;
+            match job.kind {
+                JobKind::Page(page) => {
+                    let url = page.url.clone();
+                    let title = page.title.clone();
+                    self.profile.add_history(url.clone(), title);
+                    self.profile.save();
+                    tab.push_history(url.clone());
+                    tab.address = url;
+                    tab.page = Some(page);
+                    tab.layout = None;
                 }
-                Job::Search(outcome) => {
-                    self.search_result = Some(outcome);
+                JobKind::Search(outcome) => {
+                    tab.search_result = Some(outcome);
                 }
-                Job::Error(e) => {
-                    self.error = Some(e);
+                JobKind::Error(e) => {
+                    tab.error = Some(e);
+                }
+                JobKind::Downloaded(path) => {
+                    tab.status = Some(format!("Downloaded to {path}"));
+                    tab.error = None;
                 }
             }
         }
-        if self.page.is_some() && self.layout.is_none() {
+        if self.tab_mut().page.is_some() && self.tab_mut().layout.is_none() {
             self.build_layout(ctx);
         }
-        if self.layout.as_ref().is_some_and(|l| has_animation(&l.root)) {
+        let animations_on = self.profile.settings.animations;
+        if animations_on
+            && self
+                .tab_mut()
+                .layout
+                .as_ref()
+                .is_some_and(|l| has_animation(&l.root))
+        {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
 
-        let can_back = self.history_index.is_some_and(|i| i > 0);
-        let can_forward = self
-            .history_index
-            .is_some_and(|i| i + 1 < self.history.len());
-        let title = self
-            .page
-            .as_ref()
-            .map(|p| p.title.clone())
-            .unwrap_or_default();
-
-        egui::TopBottomPanel::top("toolbar")
+        // --- Tab bar + toolbar ---
+        let tab_titles: Vec<String> = self
+            .tabs
+            .iter()
+            .map(|t| {
+                if t.loading {
+                    "…".to_string()
+                } else if t.title().is_empty() {
+                    "New tab".to_string()
+                } else {
+                    t.title()
+                }
+            })
+            .collect();
+        let (can_back, can_forward, mut addr) = {
+            let tab = self.tab_mut();
+            (
+                tab.history_index.is_some_and(|i| i > 0),
+                tab.history_index.is_some_and(|i| i + 1 < tab.history.len()),
+                tab.address.clone(),
+            )
+        };
+        let bookmarked = self.profile.is_bookmarked(&addr);
+        let mut go: Option<String> = None;
+        let mut action: Option<&str> = None;
+        egui::TopBottomPanel::top("chrome")
             .frame(
                 egui::Frame::new()
                     .fill(egui::Color32::from_rgb(24, 27, 34))
-                    .inner_margin(egui::Margin::symmetric(10, 8)),
+                    .inner_margin(egui::Margin::symmetric(10, 6)),
             )
             .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    for (i, title) in tab_titles.iter().enumerate() {
+                        let resp = ui.selectable_label(i == self.active, title);
+                        if resp.clicked() {
+                            action = Some("switch");
+                            self.active = i;
+                        }
+                        if ui.small_button("×").clicked() {
+                            self.close_tab(i);
+                        }
+                    }
+                    if ui.button("+").clicked() {
+                        self.new_tab(None);
+                    }
+                    ui.separator();
+                    if ui.button("History").clicked() {
+                        self.show_history = !self.show_history;
+                        self.show_settings = false;
+                    }
+                    if ui.button("Settings").clicked() {
+                        self.show_settings = !self.show_settings;
+                        self.show_history = false;
+                    }
+                });
+                ui.separator();
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("◆ Liqiud").strong().color(ACCENT));
                     ui.separator();
                     ui.add_enabled_ui(can_back, |ui| {
                         if ui.button("←").clicked() {
-                            self.go_back();
+                            action = Some("back");
                         }
                     });
                     ui.add_enabled_ui(can_forward, |ui| {
                         if ui.button("→").clicked() {
-                            self.go_forward();
+                            action = Some("forward");
                         }
                     });
                     if ui.button("⟳").clicked() {
-                        let a = self.address.clone();
-                        self.navigate(&a);
+                        action = Some("reload");
                     }
                     if ui.button("⌂").clicked() {
-                        self.address.clear();
-                        self.page = None;
-                        self.layout = None;
-                        self.search_result = None;
+                        action = Some("home");
                     }
-                    let response = ui.add(
-                        egui::TextEdit::singleline(&mut self.address)
-                            .hint_text("Search Google or type a URL…")
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut addr)
+                            .hint_text(format!("Search {} or type a URL…", self.engine().name()))
                             .desired_width(430.0),
                     );
-                    if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        let a = self.address.clone();
-                        self.navigate(&a);
+                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        go = Some(addr.clone());
                     }
                     if ui
                         .button(egui::RichText::new("Go").color(egui::Color32::WHITE))
                         .clicked()
                     {
-                        let a = self.address.clone();
-                        self.navigate(&a);
+                        go = Some(addr.clone());
                     }
-                    if self.loading {
+                    if self.tab_mut().loading {
                         ui.spinner();
                     }
+                    if ui
+                        .button(if bookmarked { "★" } else { "☆" })
+                        .clicked()
+                    {
+                        action = Some("bookmark");
+                    }
+                    ui.label(format!("{}%", (self.profile.settings.zoom * 100.0).round() as i32));
+                    if ui.button("−").clicked() {
+                        action = Some("zoom_out");
+                    }
+                    if ui.button("+").clicked() {
+                        action = Some("zoom_in");
+                    }
                 });
+                if self.profile.settings.show_bookmarks_bar && !self.profile.bookmarks.is_empty() {
+                    ui.separator();
+                    let bookmarks = self.profile.bookmarks.clone();
+                    ui.horizontal(|ui| {
+                        for bm in bookmarks {
+                            if ui.button(&bm.name).clicked() {
+                                go = Some(bm.url);
+                            }
+                        }
+                    });
+                }
             });
+        if self.tab_mut().address != addr {
+            self.tab_mut().address = addr.clone();
+        }
+        match action {
+            Some("back") => self.go_back(),
+            Some("forward") => self.go_forward(),
+            Some("reload") => {
+                let a = self.tab_mut().address.clone();
+                self.navigate(&a);
+            }
+            Some("home") => {
+                let id = self.tab_mut().id;
+                *self.tabs.iter_mut().find(|t| t.id == id).unwrap() = Tab::new(id);
+            }
+            Some("bookmark") => {
+                let tab = self.tab_mut();
+                let (name, url) = (tab.title(), tab.address.clone());
+                self.profile.toggle_bookmark(name, url);
+                self.profile.save();
+            }
+            Some("zoom_out") => {
+                let z = self.profile.settings.zoom - 0.1;
+                self.set_zoom(ctx, z);
+            }
+            Some("zoom_in") => {
+                let z = self.profile.settings.zoom + 0.1;
+                self.set_zoom(ctx, z);
+            }
+            _ => {}
+        }
+        if let Some(url) = go {
+            self.navigate(&url);
+        }
 
-        let search_result = self.search_result.clone();
-        let page_snapshot = self.page.clone();
-        let layout_snapshot = self.layout.clone();
-        let error_snapshot = self.error.clone();
+        // --- Side panel: history or settings ---
+        if self.show_history || self.show_settings {
+            egui::SidePanel::right("side")
+                .default_width(300.0)
+                .show(ctx, |ui| {
+                    if self.show_history {
+                        ui.heading("History");
+                        if ui.button("Clear history").clicked() {
+                            self.profile.history.clear();
+                            self.profile.save();
+                        }
+                        ui.separator();
+                        let history: Vec<(String, String)> = self
+                            .profile
+                            .history
+                            .iter()
+                            .rev()
+                            .map(|e| (e.title.clone(), e.url.clone()))
+                            .collect();
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            for (title, url) in history {
+                                if ui.button(egui::RichText::new(&title).strong()).clicked() {
+                                    self.navigate(&url);
+                                }
+                                ui.label(egui::RichText::new(&url).color(egui::Color32::GRAY));
+                            }
+                        });
+                    } else {
+                        ui.heading("Settings");
+                        ui.label("Search engine");
+                        for (label, value) in [
+                            ("Google", "google"),
+                            ("Bing", "bing"),
+                            ("DuckDuckGo", "duckduckgo"),
+                        ] {
+                            if ui
+                                .selectable_label(self.profile.settings.engine == value, label)
+                                .clicked()
+                            {
+                                self.profile.settings.engine = value.into();
+                                self.profile.save();
+                            }
+                        }
+                        ui.separator();
+                        ui.label("Zoom");
+                        ui.horizontal(|ui| {
+                            let mut z = self.profile.settings.zoom;
+                            if ui
+                                .add(egui::Slider::new(&mut z, 0.5..=2.0).show_value(true))
+                                .changed()
+                            {
+                                self.set_zoom(ctx, z);
+                            }
+                        });
+                        let mut dirty = false;
+                        dirty |= ui.checkbox(&mut self.profile.settings.animations, "CSS animations").changed();
+                        dirty |= ui.checkbox(&mut self.profile.settings.load_images, "Load images").changed();
+                        dirty |= ui.checkbox(&mut self.profile.settings.show_bookmarks_bar, "Bookmarks bar").changed();
+                        if dirty {
+                            self.profile.save();
+                            if self.tab_mut().page.is_some() {
+                                self.tab_mut().layout = None;
+                                self.build_layout(ctx);
+                            }
+                        }
+                        ui.separator();
+                        ui.heading("Flags");
+                        ui.label("liqiud://flags");
+                        flag_row(ui, "CSS animations", self.profile.settings.animations);
+                        flag_row(ui, "Image loading", self.profile.settings.load_images);
+                        flag_row(ui, "JavaScript execution", false);
+                        ui.label(egui::RichText::new("JavaScript is not implemented in this Rust engine.").italics());
+                        ui.separator();
+                        ui.heading("Import");
+                        if ui
+                            .button("Import bookmarks from Chrome / Edge / Brave")
+                            .clicked()
+                        {
+                            let added = self.profile.import_browser_bookmarks();
+                            self.profile.save();
+                            self.import_msg = Some(format!("Imported {added} bookmarks"));
+                        }
+                        if let Some(msg) = &self.import_msg {
+                            ui.label(msg);
+                        }
+                    }
+                });
+        }
+
+        // --- Page content ---
+        let tab_snapshot = self.tabs[self.active].clone_snapshot();
         let mut clicked: Option<String> = None;
         egui::CentralPanel::default().show(ctx, |ui| {
-            if let Some(outcome) = search_result {
-                clicked = render_search_results(ui, &outcome);
+            if let Some(outcome) = &tab_snapshot.search_result {
+                clicked = render_search_results(ui, outcome);
                 return;
             }
-            if let Some(e) = &error_snapshot {
+            if let Some(e) = &tab_snapshot.error {
                 ui.heading("Couldn't load page");
                 ui.label(e);
                 return;
             }
-            if let (Some(page), Some(layout)) = (&page_snapshot, &layout_snapshot) {
+            if let Some(status) = &tab_snapshot.status {
+                ui.label(status);
+                return;
+            }
+            if let (Some(page), Some(layout)) =
+                (&tab_snapshot.page, &tab_snapshot.layout)
+            {
                 ui.heading(&page.title);
                 ui.label(egui::RichText::new(&page.url).color(egui::Color32::GRAY));
                 ui.separator();
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    paint_layout(ui, layout, &page, &mut self.textures);
+                    paint_layout(ui, layout, page, &mut self.textures);
                 });
             } else {
                 ui.vertical_centered(|ui| {
@@ -276,21 +623,16 @@ impl eframe::App for App {
                     ui.heading(egui::RichText::new("Liqiud").size(48.0).color(ACCENT));
                     ui.label(egui::RichText::new("A web browser rendered by a pure-Rust engine").size(16.0).color(egui::Color32::from_gray(170)));
                     ui.add_space(24.0);
-                    ui.horizontal(|ui| {
-                        let resp = ui.add(
-                            egui::TextEdit::singleline(&mut self.address)
-                                .hint_text("Search Google or type a URL…")
-                                .desired_width(420.0),
-                        );
-                        if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                            let a = self.address.clone();
-                            self.navigate(&a);
-                        }
-                        if ui.button(egui::RichText::new("Search").color(egui::Color32::WHITE)).clicked() {
-                            let a = self.address.clone();
-                            self.navigate(&a);
-                        }
-                    });
+                    let mut welcome_addr = self.tab_mut().address.clone();
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut welcome_addr)
+                            .hint_text("Search or type a URL…")
+                            .desired_width(420.0),
+                    );
+                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        self.tab_mut().address = welcome_addr.clone();
+                        self.navigate(&welcome_addr);
+                    }
                     ui.add_space(20.0);
                     ui.horizontal(|ui| {
                         for (label, url) in [
@@ -320,16 +662,24 @@ impl eframe::App for App {
                     .inner_margin(egui::Margin::symmetric(10, 5)),
             )
             .show(ctx, |ui| {
-                let status = if self.loading {
+                let tab = self.tab_mut();
+                let status = if tab.loading {
                     "Loading…".to_string()
-                } else if !title.is_empty() {
-                    title
+                } else if !tab.title().is_empty() {
+                    tab.title()
                 } else {
-                    self.address.clone()
+                    tab.address.clone()
                 };
                 ui.label(egui::RichText::new(status).color(egui::Color32::from_gray(160)));
             });
     }
+}
+
+fn flag_row(ui: &mut egui::Ui, name: &str, enabled: bool) {
+    ui.horizontal(|ui| {
+        ui.label(name);
+        ui.label(if enabled { "Enabled" } else { "Disabled" });
+    });
 }
 
 fn has_animation(box_: &LayoutBox) -> bool {
@@ -354,6 +704,28 @@ fn render_search_results(ui: &mut egui::Ui, outcome: &SearchOutcome) -> Option<S
         }
     }
     None
+}
+
+impl Tab {
+    fn clone_snapshot(&self) -> TabSnapshot {
+        TabSnapshot {
+            address: self.address.clone(),
+            page: self.page.clone(),
+            layout: self.layout.clone(),
+            search_result: self.search_result.clone(),
+            error: self.error.clone(),
+            status: self.status.clone(),
+        }
+    }
+}
+
+struct TabSnapshot {
+    address: String,
+    page: Option<LoadedPage>,
+    layout: Option<Layout>,
+    search_result: Option<SearchOutcome>,
+    error: Option<String>,
+    status: Option<String>,
 }
 
 /// Paint a layout tree into the egui canvas.
@@ -548,7 +920,7 @@ fn main() -> eframe::Result {
             cc.egui_ctx.set_visuals(visuals);
             let mut app = App::new();
             if let Some(url) = initial_url {
-                app.address = url.clone();
+                app.tab_mut().address = url.clone();
                 app.navigate(&url);
             }
             Ok(Box::new(app))

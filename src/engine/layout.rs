@@ -155,6 +155,14 @@ fn layout_element(
     if style.box_sizing == "border-box" {
         content_w = (content_w - border_l - border_r - pad_l - pad_r).max(0.0);
     }
+    // `margin: auto` on both sides centers a width-constrained box.
+    let mut margin_l = margin_l;
+    if matches!(style.margin.left, Length::Auto) && matches!(style.margin.right, Length::Auto) {
+        let total = content_w + pad_l + pad_r + border_l + border_r;
+        if total < available_width {
+            margin_l = (available_width - total) / 2.0;
+        }
+    }
     let content_x = x + margin_l + border_l + pad_l;
     let content_y = y + margin_t + border_t + pad_t;
 
@@ -393,7 +401,14 @@ fn layout_inline(
                 font_size: word.style.font_size,
                 bold: word.style.bold,
                 italic: word.style.italic,
-                color: word.style.color,
+                // Gradient-clipped text is `color: transparent` in
+                // the CSS; paint it in the gradient's first stop
+                // instead of invisible.
+                color: if word.style.clip_text {
+                    word.style.text_gradient_color.unwrap_or(word.style.color)
+                } else {
+                    word.style.color
+                },
                 href: word.href.clone(),
             });
             x += word.width + measurer.measure(" ", word.style.font_size, word.style.bold);
@@ -507,8 +522,8 @@ fn layout_flex(
         let mut x = start_x;
         let mut max_h = 0.0f32;
         for (i, child) in children.iter_mut().enumerate() {
-            child.x = x + i as f32 * gap;
-            child.y = content_y;
+            let new_x = x + i as f32 * gap;
+            shift_box(child, new_x - child.x, 0.0);
             max_h = max_h.max(child.height);
             x += child.width;
         }
@@ -519,14 +534,31 @@ fn layout_flex(
         let mut y = content_y;
         let mut total_h = 0.0f32;
         for child in &mut children {
-            child.x = content_x;
-            child.y = y;
+            shift_box(child, 0.0, y - child.y);
             y += child.height + gap;
             total_h += child.height + gap;
         }
         boxed.children = children;
         boxed.children.extend(overlays);
         total_h - gap
+    }
+}
+
+/// Shift a whole subtree by (dx, dy). Children are laid out at a
+/// provisional position and repositioned afterwards (flex/grid),
+/// so descendants and text runs must move with their parent.
+fn shift_box(box_: &mut LayoutBox, dx: f32, dy: f32) {
+    if dx == 0.0 && dy == 0.0 {
+        return;
+    }
+    box_.x += dx;
+    box_.y += dy;
+    for run in &mut box_.text_runs {
+        run.x += dx;
+        run.y += dy;
+    }
+    for child in &mut box_.children {
+        shift_box(child, dx, dy);
     }
 }
 
@@ -561,6 +593,7 @@ fn layout_grid(
     };
     let col_widths: Vec<f32> = columns.iter().map(|c| c.resolve(content_w)).collect();
     let mut children: Vec<LayoutBox> = Vec::new();
+    let mut col_idx = 0usize;
     for child in &el.children {
         if let Dom::Element(child_el) = child {
             let child_id = *next_id;
@@ -570,12 +603,14 @@ fn layout_grid(
                 skip_ids(child_el, next_id);
                 continue;
             }
+            let w = col_widths.get(col_idx % columns.len()).copied().unwrap_or(content_w);
+            col_idx += 1;
             children.push(layout_element(
                 child_el,
                 &child_style,
                 map,
                 next_id,
-                col_widths.first().copied().unwrap_or(content_w),
+                w,
                 content_x,
                 content_y,
                 measurer,
@@ -587,8 +622,7 @@ fn layout_grid(
         let row_h = row.iter().map(|c| c.height).fold(0.0f32, f32::max);
         let mut x = content_x;
         for (col_idx, child) in row.iter_mut().enumerate() {
-            child.x = x;
-            child.y = y;
+            shift_box(child, x - child.x, y - child.y);
             x += col_widths.get(col_idx).copied().unwrap_or(0.0) + gap;
         }
         y += row_h + gap;

@@ -11,6 +11,7 @@ pub mod browser;
 pub mod engine;
 pub mod fetch;
 pub mod html;
+pub mod profile;
 pub mod search;
 
 pub use addr::{Engine, Resolved, resolve};

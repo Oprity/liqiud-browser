@@ -40,41 +40,63 @@ pub fn load(url: &str) -> Result<LoadedPage> {
         let Ok(resolved) = base.join(&href) else {
             continue;
         };
-        // Up to three attempts: a transient failure must not lose
-        // the stylesheet (a missing stylesheet = an unstyled page).
-        let mut bytes = None;
-        for _ in 0..3 {
-            if let Ok((_, b)) = fetch::fetch_bytes(resolved.as_str()) {
-                bytes = Some(b);
-                break;
+        // Up to five attempts, validating the response: the server
+        // sometimes serves a corrupt variant with punctuation
+        // stripped (no braces), which parses to zero rules. A
+        // stylesheet that yields no rules is retried, not merged.
+        let mut merged = false;
+        for _ in 0..5 {
+            let bytes = fetch::fetch_bytes(resolved.as_str())
+                .ok()
+                .map(|(_, b)| b)
+                .or_else(|| fetch::fetch(resolved.as_str()).ok().map(|f| f.body.into_bytes()));
+            if let Some(bytes) = bytes {
+                if bytes.contains(&b'{') {
+                    if let Ok(text) = String::from_utf8(bytes) {
+                        let parsed = parse_stylesheet(&text);
+                        if !parsed.rules.is_empty() {
+                            merge(&mut sheet, parsed);
+                            merged = true;
+                            break;
+                        }
+                    }
+                }
             }
         }
-        let bytes = bytes.or_else(|| fetch::fetch(resolved.as_str()).ok().map(|f| f.body.into_bytes()));
-        if let Some(bytes) = bytes {
-            if let Ok(text) = String::from_utf8(bytes) {
-                merge(&mut sheet, parse_stylesheet(&text));
-            }
-        }
+        let _ = merged;
     }
 
-    // Images.
+    // Images, fetched in parallel (sequential fetches dominated
+    // page load time).
+    let urls: Vec<Url> = collect_image_srcs(&dom)
+        .into_iter()
+        .take(40)
+        .filter_map(|src| base.join(&src).ok())
+        .filter(|u| matches!(u.scheme(), "http" | "https"))
+        .collect();
     let mut images = HashMap::new();
-    let mut count = 0;
-    for src in collect_image_srcs(&dom) {
-        if count >= 40 {
-            break;
+    std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for chunk in urls.chunks(8) {
+            let chunk: Vec<Url> = chunk.to_vec();
+            handles.push(scope.spawn(move || {
+                let mut got = Vec::new();
+                for u in chunk {
+                    if let Ok((_, bytes)) = fetch::fetch_bytes(u.as_str()) {
+                        got.push((u, bytes));
+                    }
+                }
+                got
+            }));
         }
-        let Ok(resolved) = base.join(&src) else {
-            continue;
-        };
-        if !matches!(resolved.scheme(), "http" | "https") {
-            continue;
+        for h in handles {
+            if let Ok(got) = h.join() {
+                for (u, bytes) in got {
+                    images.insert(u.into(), bytes);
+                }
+            }
         }
-        if let Ok((_, bytes)) = fetch::fetch_bytes(resolved.as_str()) {
-            images.insert(resolved.into(), bytes);
-            count += 1;
-        }
-    }
+    });
 
     Ok(LoadedPage {
         title,
