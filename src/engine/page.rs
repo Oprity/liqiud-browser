@@ -49,7 +49,11 @@ pub fn load(url: &str) -> Result<LoadedPage> {
             let bytes = fetch::fetch_bytes(resolved.as_str())
                 .ok()
                 .map(|(_, b)| b)
-                .or_else(|| fetch::fetch(resolved.as_str()).ok().map(|f| f.body.into_bytes()));
+                .or_else(|| {
+                    fetch::fetch(resolved.as_str())
+                        .ok()
+                        .map(|f| f.body.into_bytes())
+                });
             if let Some(bytes) = bytes {
                 if bytes.contains(&b'{') {
                     if let Ok(text) = String::from_utf8(bytes) {

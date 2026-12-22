@@ -101,8 +101,8 @@ pub fn layout_document(
     }
 }
 
-fn style_of(map: &mut HashMap<usize, ComputedStyle>, id: usize) -> ComputedStyle {
-    map.remove(&id).unwrap_or_default()
+fn style_of(map: &HashMap<usize, ComputedStyle>, id: usize) -> ComputedStyle {
+    map.get(&id).cloned().unwrap_or_default()
 }
 
 fn layout_element(
@@ -166,15 +166,43 @@ fn layout_element(
     let content_x = x + margin_l + border_l + pad_l;
     let content_y = y + margin_t + border_t + pad_t;
 
+    // Inline boxes shrink to fit their content. Probe-layout once
+    // with a scratch id counter to measure, then lay out for real
+    // at the shrunk width so `justify-content` distributes inside
+    // the final box, not an oversized one.
+    let mut final_w = content_w;
+    if matches!(style.display.as_str(), "inline-flex" | "inline-block") {
+        let mut probe_next = *next_id;
+        let mut probe_box = LayoutBox::leaf(*next_id - 1, &el.tag, style.clone());
+        probe_box.x = x + margin_l;
+        let _ = match style.display.as_str() {
+            "flex" | "inline-flex" => layout_flex(
+                el, style, map, &mut probe_next, content_w, content_x, content_y, measurer,
+                &mut probe_box,
+            ),
+            "grid" => layout_grid(
+                el, style, map, &mut probe_next, content_w, content_x, content_y, measurer,
+                &mut probe_box,
+            ),
+            _ => layout_flow(
+                el, style, map, &mut probe_next, content_w, content_x, content_y, measurer,
+                &mut probe_box,
+            ),
+        };
+        let shrink = content_width(&probe_box);
+        if shrink > 0.0 && shrink < content_w {
+            final_w = shrink;
+        }
+    }
     let content_h = match style.display.as_str() {
         "flex" | "inline-flex" => layout_flex(
-            el, style, map, next_id, content_w, content_x, content_y, measurer, &mut boxed,
+            el, style, map, next_id, final_w, content_x, content_y, measurer, &mut boxed,
         ),
         "grid" => layout_grid(
-            el, style, map, next_id, content_w, content_x, content_y, measurer, &mut boxed,
+            el, style, map, next_id, final_w, content_x, content_y, measurer, &mut boxed,
         ),
         _ => layout_flow(
-            el, style, map, next_id, content_w, content_x, content_y, measurer, &mut boxed,
+            el, style, map, next_id, final_w, content_x, content_y, measurer, &mut boxed,
         ),
     };
 
@@ -187,7 +215,7 @@ fn layout_element(
         .max(style.min_height.resolve(content_h));
     boxed.x = x + margin_l;
     boxed.y = y + margin_t;
-    boxed.width = content_w + pad_l + pad_r + border_l + border_r;
+    boxed.width = final_w + pad_l + pad_r + border_l + border_r;
     boxed.height = content_height + pad_t + pad_b + border_t + border_b;
     boxed
 }
@@ -246,9 +274,13 @@ fn layout_flow(
                     collect_inline(child_el, &child_style, map, next_id, &mut inline);
                     continue;
                 }
-                // Absolutely positioned children overlay the flow
-                // instead of advancing it (menus, dropdowns, badges).
-                if child_style.position == "absolute" || child_style.position == "fixed" {
+                // Absolutely positioned or visibility:hidden children
+                // overlay the flow instead of advancing it (closed
+                // dropdowns, menus, badges).
+                if child_style.position == "absolute"
+                    || child_style.position == "fixed"
+                    || child_style.visibility == "hidden"
+                {
                     let overlay = layout_element(
                         child_el,
                         &child_style,
@@ -475,6 +507,7 @@ fn layout_flex(
             if child_style.display == "none"
                 || child_style.position == "absolute"
                 || child_style.position == "fixed"
+                || child_style.visibility == "hidden"
             {
                 if child_style.display == "none" {
                     *next_id += 1;
@@ -562,14 +595,28 @@ fn shift_box(box_: &mut LayoutBox, dx: f32, dy: f32) {
     }
 }
 
-/// Rightmost content edge of a box, relative to the box's x.
+/// Rightmost in-flow content edge of a box, relative to the box's
+/// x. Absolutely positioned children (dropdown menus, badges) are
+/// out of flow and must not widen their parent. Measured from text
+/// runs and leaf boxes, not from child box widths (which were set
+/// from the available width, not the content).
 fn content_width(box_: &LayoutBox) -> f32 {
     let mut right = 0.0f32;
     for run in &box_.text_runs {
         right = right.max(run.x + run.width - box_.x);
     }
     for child in &box_.children {
-        right = right.max(child.x + child.width - box_.x);
+        if child.style.position == "absolute" || child.style.position == "fixed" {
+            continue;
+        }
+        if child.children.is_empty() && child.text_runs.is_empty() {
+            // Leaf box (image, svg): its width is its content.
+            right = right.max(child.x + child.width - box_.x);
+        } else {
+            // Recurse: the child's own content right edge, shifted
+            // by the child's offset from this box.
+            right = right.max(child.x - box_.x + content_width(child));
+        }
     }
     right
 }
@@ -603,7 +650,10 @@ fn layout_grid(
                 skip_ids(child_el, next_id);
                 continue;
             }
-            let w = col_widths.get(col_idx % columns.len()).copied().unwrap_or(content_w);
+            let w = col_widths
+                .get(col_idx % columns.len())
+                .copied()
+                .unwrap_or(content_w);
             col_idx += 1;
             children.push(layout_element(
                 child_el,

@@ -41,24 +41,53 @@ impl Length {
         v.parse::<f32>().ok().map(Length::Px)
     }
 
-    /// Parse a length that may use viewport units (`vw`) or
-    /// `clamp(min, preferred, max)`. Falls back to plain `parse`.
+    /// Parse a length that may use viewport units (`vw`), `clamp()`,
+    /// `min()`/`max()`, and `calc(...)` arithmetic. Percentages
+    /// resolve against the viewport width (the containing-block
+    /// approximation used for top-level sizing).
     pub fn parse_with_viewport(value: &str, viewport_width: f32) -> Option<Length> {
         let v = value.trim();
         if let Some(inner) = v.strip_prefix("clamp(").and_then(|s| s.strip_suffix(')')) {
-            let parts: Vec<&str> = inner.split(',').collect();
+            let parts: Vec<String> = split_top_level(inner, ',');
             if parts.len() == 3 {
-                let lo = Self::parse_with_viewport(parts[0], viewport_width)?;
-                let pref = Self::parse_with_viewport(parts[1], viewport_width)?;
-                let hi = Self::parse_with_viewport(parts[2], viewport_width)?;
+                let lo = Self::parse_with_viewport(&parts[0], viewport_width)?;
+                let pref = Self::parse_with_viewport(&parts[1], viewport_width)?;
+                let hi = Self::parse_with_viewport(&parts[2], viewport_width)?;
                 let lo_px = lo.resolve(viewport_width);
                 let pref_px = pref.resolve(viewport_width);
                 let hi_px = hi.resolve(viewport_width);
                 return Some(Length::Px(pref_px.clamp(lo_px, hi_px)));
             }
         }
+        if let Some(inner) = v.strip_prefix("min(").and_then(|s| s.strip_suffix(')')) {
+            let vals: Vec<f32> = split_top_level(inner, ',')
+                .iter()
+                .filter_map(|p| Self::parse_with_viewport(p, viewport_width))
+                .map(|l| l.resolve(viewport_width))
+                .collect();
+            if !vals.is_empty() {
+                return Some(Length::Px(vals.into_iter().fold(f32::INFINITY, f32::min)));
+            }
+        }
+        if let Some(inner) = v.strip_prefix("max(").and_then(|s| s.strip_suffix(')')) {
+            let vals: Vec<f32> = split_top_level(inner, ',')
+                .iter()
+                .filter_map(|p| Self::parse_with_viewport(p, viewport_width))
+                .map(|l| l.resolve(viewport_width))
+                .collect();
+            if !vals.is_empty() {
+                return Some(Length::Px(vals.into_iter().fold(f32::NEG_INFINITY, f32::max)));
+            }
+        }
+        if let Some(inner) = v.strip_prefix("calc(").and_then(|s| s.strip_suffix(')')) {
+            return eval_calc(inner, viewport_width).map(Length::Px);
+        }
         if let Some(num) = v.strip_suffix("vw") {
-            return num.trim().parse::<f32>().ok().map(|n| Length::Px(n * viewport_width / 100.0));
+            return num
+                .trim()
+                .parse::<f32>()
+                .ok()
+                .map(|n| Length::Px(n * viewport_width / 100.0));
         }
         Self::parse(v)
     }
@@ -460,6 +489,20 @@ fn apply_declaration(style: &mut ComputedStyle, decl: &Declaration, viewport_wid
         "padding-right" => style.padding.right = Length::parse(v).unwrap_or(Length::Px(0.0)),
         "padding-bottom" => style.padding.bottom = Length::parse(v).unwrap_or(Length::Px(0.0)),
         "padding-left" => style.padding.left = Length::parse(v).unwrap_or(Length::Px(0.0)),
+        "margin-inline" => {
+            let parts: Vec<&str> = v.split_whitespace().collect();
+            style.margin.left = Length::parse(parts.first().copied().unwrap_or("0")).unwrap_or(Length::Px(0.0));
+            style.margin.right =
+                Length::parse(parts.get(1).copied().unwrap_or(parts.first().copied().unwrap_or("0")))
+                    .unwrap_or(Length::Px(0.0));
+        }
+        "margin-block" => {
+            let parts: Vec<&str> = v.split_whitespace().collect();
+            style.margin.top = Length::parse(parts.first().copied().unwrap_or("0")).unwrap_or(Length::Px(0.0));
+            style.margin.bottom =
+                Length::parse(parts.get(1).copied().unwrap_or(parts.first().copied().unwrap_or("0")))
+                    .unwrap_or(Length::Px(0.0));
+        }
         "border" => apply_border(style, v),
         "border-width" => style.border_width = parse_sides(v),
         "border-color" => {
@@ -470,15 +513,25 @@ fn apply_declaration(style: &mut ComputedStyle, decl: &Declaration, viewport_wid
         "background" | "background-color" => {
             if v.contains("gradient(") {
                 // Gradient text: remember the first color stop so
-                // `background-clip: text` text stays visible.
+                // `background-clip: text` text stays visible. Also
+                // paint the first stop as a solid background so
+                // gradient cards/buttons stay visible.
                 if let Some(c) = first_gradient_color(v) {
                     style.text_gradient_color = Some(c);
+                    style.background = Some(c);
                 }
             } else if let Some(c) = parse_color(v) {
                 style.background = Some(c);
             }
         }
-        "background-clip" => style.clip_text = v.eq_ignore_ascii_case("text"),
+        "background-clip" => {
+            style.clip_text = v.eq_ignore_ascii_case("text");
+            if style.clip_text {
+                // The gradient is the text itself; do not paint it
+                // as a solid box behind the text.
+                style.background = None;
+            }
+        }
         "color" => {
             if let Some(c) = parse_color(v) {
                 style.color = c;
@@ -507,8 +560,11 @@ fn apply_declaration(style: &mut ComputedStyle, decl: &Declaration, viewport_wid
         "justify-content" => style.justify_content = v.to_ascii_lowercase(),
         "align-items" => style.align_items = v.to_ascii_lowercase(),
         "gap" => {
-            style.gap = Length::parse_with_viewport(v.split_whitespace().next().unwrap_or("0"), viewport_width)
-                .unwrap_or(Length::Px(0.0))
+            style.gap = Length::parse_with_viewport(
+                v.split_whitespace().next().unwrap_or("0"),
+                viewport_width,
+            )
+            .unwrap_or(Length::Px(0.0))
         }
         "grid-template-columns" => {
             style.grid_columns = parse_grid_columns(v);
@@ -563,12 +619,82 @@ fn apply_declaration(style: &mut ComputedStyle, decl: &Declaration, viewport_wid
     }
 }
 
+/// Split on a delimiter at parenthesis depth 0.
+fn split_top_level(s: &str, delim: char) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut depth: i32 = 0;
+    let mut cur = String::new();
+    for c in s.chars() {
+        match c {
+            '(' => {
+                depth += 1;
+                cur.push(c);
+            }
+            ')' => {
+                depth -= 1;
+                cur.push(c);
+            }
+            _ if c == delim && depth == 0 => out.push(std::mem::take(&mut cur)),
+            _ => cur.push(c),
+        }
+    }
+    if !cur.trim().is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// Evaluate a `calc()` expression of `+`/`-` terms (each a length,
+/// possibly nested min/max/calc). Percentages resolve against
+/// `basis`.
+fn eval_calc(expr: &str, basis: f32) -> Option<f32> {
+    // Tokenize into terms and operators at depth 0.
+    let mut terms: Vec<String> = Vec::new();
+    let mut ops: Vec<char> = Vec::new();
+    let mut depth: i32 = 0;
+    let mut cur = String::new();
+    let mut chars = expr.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '(' => {
+                depth += 1;
+                cur.push(c);
+            }
+            ')' => {
+                depth -= 1;
+                cur.push(c);
+            }
+            '+' | '-' if depth == 0 && !cur.trim().is_empty() => {
+                terms.push(std::mem::take(&mut cur));
+                ops.push(c);
+            }
+            _ => cur.push(c),
+        }
+    }
+    if !cur.trim().is_empty() {
+        terms.push(cur);
+    }
+    if terms.is_empty() {
+        return None;
+    }
+    let mut acc = Length::parse_with_viewport(&terms[0], basis)?.resolve(basis);
+    for (op, term) in ops.iter().zip(terms.iter().skip(1)) {
+        let v = Length::parse_with_viewport(term, basis)?.resolve(basis);
+        acc = if *op == '+' { acc + v } else { acc - v };
+    }
+    Some(acc)
+}
+
 /// Parse a length resolving `em` against the element's font size
 /// (plain `Length::parse` treats `em` as raw px, which shrinks
 /// `max-width: 26em` to 26px).
 fn parse_len_em(value: &str, font_size: f32, viewport_width: f32) -> Option<Length> {
     if let Some(num) = value.trim().strip_suffix("em") {
-        return num.trim().parse::<f32>().ok().map(|n| Length::Px(n * font_size));
+        return num
+            .trim()
+            .parse::<f32>()
+            .ok()
+            .map(|n| Length::Px(n * font_size));
     }
     Length::parse_with_viewport(value, viewport_width)
 }
@@ -712,7 +838,11 @@ fn parse_grid_columns(v: &str) -> Vec<Length> {
     let mut tracks: Vec<Track> = Vec::new();
     for t in &expanded {
         let fr = if let Some(inner) = t.strip_prefix("minmax(").and_then(|s| s.strip_suffix(')')) {
-            inner.split(',').nth(1).and_then(|p| p.trim().strip_suffix("fr")).and_then(|n| n.parse().ok())
+            inner
+                .split(',')
+                .nth(1)
+                .and_then(|p| p.trim().strip_suffix("fr"))
+                .and_then(|n| n.parse().ok())
         } else {
             t.strip_suffix("fr").and_then(|n| n.parse().ok())
         };
@@ -722,7 +852,10 @@ fn parse_grid_columns(v: &str) -> Vec<Length> {
             tracks.push(Track::Fixed(l));
         }
     }
-    let total_fr: f32 = tracks.iter().filter_map(|t| if let Track::Fr(f) = t { Some(*f) } else { None }).sum();
+    let total_fr: f32 = tracks
+        .iter()
+        .filter_map(|t| if let Track::Fr(f) = t { Some(*f) } else { None })
+        .sum();
     tracks
         .into_iter()
         .map(|t| match t {

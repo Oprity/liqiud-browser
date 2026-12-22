@@ -166,10 +166,7 @@ impl App {
             let kind = match resolve(&input, engine) {
                 None => JobKind::Error("empty address".into()),
                 Some(resolved) if resolved.is_search => {
-                    match search(
-                        resolved.query.as_deref().unwrap_or_default(),
-                        engine,
-                    ) {
+                    match search(resolved.query.as_deref().unwrap_or_default(), engine) {
                         Ok(outcome) => JobKind::Search(outcome),
                         Err(e) => JobKind::Error(format!("{e:#}")),
                     }
@@ -230,8 +227,7 @@ impl App {
         let width = (ctx.viewport_rect().width() / zoom).max(320.0);
         let styles = compute_styles(&page.dom, &page.css, width);
         let measurer = EguiMeasurer { ctx };
-        self.tab_mut().layout =
-            Some(layout_document(&page.dom, &styles, width, &measurer));
+        self.tab_mut().layout = Some(layout_document(&page.dom, &styles, width, &measurer));
         if !self.profile.settings.load_images {
             return;
         }
@@ -303,7 +299,11 @@ impl eframe::App for App {
             }
         });
         if let Some(d) = zoom_delta {
-            let z = if d == 0.0 { 1.0 } else { self.profile.settings.zoom + d };
+            let z = if d == 0.0 {
+                1.0
+            } else {
+                self.profile.settings.zoom + d
+            };
             self.set_zoom(ctx, z);
         }
 
@@ -349,7 +349,7 @@ impl eframe::App for App {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
 
-        // --- Tab bar + toolbar ---
+        // --- Chrome-style tab strip + toolbar ---
         let tab_titles: Vec<String> = self
             .tabs
             .iter()
@@ -374,94 +374,154 @@ impl eframe::App for App {
         let bookmarked = self.profile.is_bookmarked(&addr);
         let mut go: Option<String> = None;
         let mut action: Option<&str> = None;
+        let mut menu_action: Option<&str> = None;
         egui::TopBottomPanel::top("chrome")
             .frame(
                 egui::Frame::new()
-                    .fill(egui::Color32::from_rgb(24, 27, 34))
-                    .inner_margin(egui::Margin::symmetric(10, 6)),
+                    .fill(egui::Color32::from_rgb(32, 33, 36))
+                    .inner_margin(egui::Margin::symmetric(8, 4)),
             )
             .show(ctx, |ui| {
+                // Tab strip (Chrome-style rounded tabs)
                 ui.horizontal(|ui| {
+                    ui.add_space(4.0);
                     for (i, title) in tab_titles.iter().enumerate() {
-                        let resp = ui.selectable_label(i == self.active, title);
-                        if resp.clicked() {
-                            action = Some("switch");
+                        let active = i == self.active;
+                        let frame = egui::Frame::new()
+                            .fill(if active {
+                                egui::Color32::from_rgb(60, 64, 67)
+                            } else {
+                                egui::Color32::from_rgb(32, 33, 36)
+                            })
+                            .corner_radius(egui::CornerRadius::same(8))
+                            .inner_margin(egui::Margin::symmetric(10, 5));
+                        let mut tab_clicked = false;
+                        let resp = frame.show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new("●")
+                                        .color(ACCENT)
+                                        .size(9.0),
+                                );
+                                ui.label(
+                                    egui::RichText::new(title)
+                                        .color(egui::Color32::from_gray(230))
+                                        .size(13.0),
+                                );
+                                if ui.small_button("×").clicked() {
+                                    action = Some("close_tab");
+                                    self.close_tab(i);
+                                }
+                            });
+                        });
+                        if resp.response.clicked() {
+                            tab_clicked = true;
+                        }
+                        if tab_clicked {
                             self.active = i;
                         }
-                        if ui.small_button("×").clicked() {
-                            self.close_tab(i);
-                        }
-                    }
-                    if ui.button("+").clicked() {
-                        self.new_tab(None);
-                    }
-                    ui.separator();
-                    if ui.button("History").clicked() {
-                        self.show_history = !self.show_history;
-                        self.show_settings = false;
-                    }
-                    if ui.button("Settings").clicked() {
-                        self.show_settings = !self.show_settings;
-                        self.show_history = false;
-                    }
-                });
-                ui.separator();
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("◆ Liqiud").strong().color(ACCENT));
-                    ui.separator();
-                    ui.add_enabled_ui(can_back, |ui| {
-                        if ui.button("←").clicked() {
-                            action = Some("back");
-                        }
-                    });
-                    ui.add_enabled_ui(can_forward, |ui| {
-                        if ui.button("→").clicked() {
-                            action = Some("forward");
-                        }
-                    });
-                    if ui.button("⟳").clicked() {
-                        action = Some("reload");
-                    }
-                    if ui.button("⌂").clicked() {
-                        action = Some("home");
-                    }
-                    let resp = ui.add(
-                        egui::TextEdit::singleline(&mut addr)
-                            .hint_text(format!("Search {} or type a URL…", self.engine().name()))
-                            .desired_width(430.0),
-                    );
-                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        go = Some(addr.clone());
                     }
                     if ui
-                        .button(egui::RichText::new("Go").color(egui::Color32::WHITE))
+                        .add(egui::Button::new("+").corner_radius(egui::CornerRadius::same(8)))
                         .clicked()
                     {
+                        self.new_tab(None);
+                    }
+                });
+                // Toolbar: nav buttons + pill address bar + menu
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    let nav_btn = |ui: &mut egui::Ui, label: &str| {
+                        ui.add(
+                            egui::Button::new(egui::RichText::new(label).size(15.0))
+                                .corner_radius(egui::CornerRadius::same(16)),
+                        )
+                    };
+                    let back = nav_btn(ui, "←");
+                    if back.clicked() {
+                        action = Some("back");
+                    }
+                    let fwd = nav_btn(ui, "→");
+                    if fwd.clicked() {
+                        action = Some("forward");
+                    }
+                    let rel = nav_btn(ui, "⟳");
+                    if rel.clicked() {
+                        action = Some("reload");
+                    }
+                    let _ = (can_back, can_forward);
+                    // Address pill
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut addr)
+                            .hint_text(format!("Search {} or type a URL", self.engine().name()))
+                            .desired_width(560.0)
+                            .frame(true),
+                    );
+                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         go = Some(addr.clone());
                     }
                     if self.tab_mut().loading {
                         ui.spinner();
                     }
                     if ui
-                        .button(if bookmarked { "★" } else { "☆" })
+                        .add(
+                            egui::Button::new(if bookmarked { "★" } else { "☆" })
+                                .corner_radius(egui::CornerRadius::same(16)),
+                        )
                         .clicked()
                     {
                         action = Some("bookmark");
                     }
-                    ui.label(format!("{}%", (self.profile.settings.zoom * 100.0).round() as i32));
-                    if ui.button("−").clicked() {
-                        action = Some("zoom_out");
-                    }
-                    if ui.button("+").clicked() {
-                        action = Some("zoom_in");
-                    }
+                    let menu_resp = ui.add(
+                        egui::Button::new("⋮").corner_radius(egui::CornerRadius::same(16)),
+                    );
+                    egui::containers::Popup::menu(&menu_resp).show(|ui| {
+                                ui.set_min_width(260.0);
+                                ui.label(egui::RichText::new("Liqiud").strong());
+                                ui.label("Signed in as iiSFAH");
+                                ui.separator();
+                                if ui.button("History").clicked() {
+                                    menu_action = Some("history");
+                                }
+                                if ui.button("Downloads").clicked() {
+                                    menu_action = Some("downloads");
+                                }
+                                ui.separator();
+                                ui.horizontal(|ui| {
+                                    ui.label("Zoom");
+                                    if ui.button("−").clicked() {
+                                        menu_action = Some("zoom_out");
+                                    }
+                                    ui.label(format!(
+                                        "{}%",
+                                        (self.profile.settings.zoom * 100.0).round() as i32
+                                    ));
+                                    if ui.button("+").clicked() {
+                                        menu_action = Some("zoom_in");
+                                    }
+                                });
+                                ui.separator();
+                                if ui.button("Settings").clicked() {
+                                    menu_action = Some("settings");
+                                }
+                                if ui.button("Flags").clicked() {
+                                    menu_action = Some("flags");
+                                }
+                            });
                 });
+                // Bookmarks bar
                 if self.profile.settings.show_bookmarks_bar && !self.profile.bookmarks.is_empty() {
-                    ui.separator();
+                    ui.add_space(4.0);
                     let bookmarks = self.profile.bookmarks.clone();
                     ui.horizontal(|ui| {
                         for bm in bookmarks {
-                            if ui.button(&bm.name).clicked() {
+                            if ui
+                                .add(
+                                    egui::Button::new(&bm.name)
+                                        .corner_radius(egui::CornerRadius::same(6)),
+                                )
+                                .clicked()
+                            {
                                 go = Some(bm.url);
                             }
                         }
@@ -478,15 +538,23 @@ impl eframe::App for App {
                 let a = self.tab_mut().address.clone();
                 self.navigate(&a);
             }
-            Some("home") => {
-                let id = self.tab_mut().id;
-                *self.tabs.iter_mut().find(|t| t.id == id).unwrap() = Tab::new(id);
-            }
             Some("bookmark") => {
                 let tab = self.tab_mut();
                 let (name, url) = (tab.title(), tab.address.clone());
                 self.profile.toggle_bookmark(name, url);
                 self.profile.save();
+            }
+            Some("close_tab") => {}
+            _ => {}
+        }
+        match menu_action {
+            Some("history") => {
+                self.show_history = true;
+                self.show_settings = false;
+            }
+            Some("settings") | Some("flags") => {
+                self.show_settings = true;
+                self.show_history = false;
             }
             Some("zoom_out") => {
                 let z = self.profile.settings.zoom - 0.1;
@@ -495,6 +563,9 @@ impl eframe::App for App {
             Some("zoom_in") => {
                 let z = self.profile.settings.zoom + 0.1;
                 self.set_zoom(ctx, z);
+            }
+            Some("downloads") => {
+                self.tab_mut().status = Some("Downloads are saved to ~/Downloads".to_string());
             }
             _ => {}
         }
@@ -557,9 +628,18 @@ impl eframe::App for App {
                             }
                         });
                         let mut dirty = false;
-                        dirty |= ui.checkbox(&mut self.profile.settings.animations, "CSS animations").changed();
-                        dirty |= ui.checkbox(&mut self.profile.settings.load_images, "Load images").changed();
-                        dirty |= ui.checkbox(&mut self.profile.settings.show_bookmarks_bar, "Bookmarks bar").changed();
+                        dirty |= ui
+                            .checkbox(&mut self.profile.settings.animations, "CSS animations")
+                            .changed();
+                        dirty |= ui
+                            .checkbox(&mut self.profile.settings.load_images, "Load images")
+                            .changed();
+                        dirty |= ui
+                            .checkbox(
+                                &mut self.profile.settings.show_bookmarks_bar,
+                                "Bookmarks bar",
+                            )
+                            .changed();
                         if dirty {
                             self.profile.save();
                             if self.tab_mut().page.is_some() {
@@ -573,7 +653,12 @@ impl eframe::App for App {
                         flag_row(ui, "CSS animations", self.profile.settings.animations);
                         flag_row(ui, "Image loading", self.profile.settings.load_images);
                         flag_row(ui, "JavaScript execution", false);
-                        ui.label(egui::RichText::new("JavaScript is not implemented in this Rust engine.").italics());
+                        ui.label(
+                            egui::RichText::new(
+                                "JavaScript is not implemented in this Rust engine.",
+                            )
+                            .italics(),
+                        );
                         ui.separator();
                         ui.heading("Import");
                         if ui
@@ -618,22 +703,27 @@ impl eframe::App for App {
                     paint_layout(ui, layout, page, &mut self.textures);
                 });
             } else {
+                // Google-style new tab page
                 ui.vertical_centered(|ui| {
-                    ui.add_space(60.0);
-                    ui.heading(egui::RichText::new("Liqiud").size(48.0).color(ACCENT));
-                    ui.label(egui::RichText::new("A web browser rendered by a pure-Rust engine").size(16.0).color(egui::Color32::from_gray(170)));
-                    ui.add_space(24.0);
-                    let mut welcome_addr = self.tab_mut().address.clone();
+                    ui.add_space(120.0);
+                    ui.heading(
+                        egui::RichText::new("Liqiud")
+                            .size(64.0)
+                            .color(egui::Color32::WHITE),
+                    );
+                    ui.add_space(28.0);
+                    let mut ntp_addr = self.tab_mut().address.clone();
                     let resp = ui.add(
-                        egui::TextEdit::singleline(&mut welcome_addr)
-                            .hint_text("Search or type a URL…")
-                            .desired_width(420.0),
+                        egui::TextEdit::singleline(&mut ntp_addr)
+                            .hint_text("Search Google or type a URL")
+                            .desired_width(640.0)
+                            .frame(true),
                     );
                     if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        self.tab_mut().address = welcome_addr.clone();
-                        self.navigate(&welcome_addr);
+                        self.tab_mut().address = ntp_addr.clone();
+                        self.navigate(&ntp_addr);
                     }
-                    ui.add_space(20.0);
+                    ui.add_space(28.0);
                     ui.horizontal(|ui| {
                         for (label, url) in [
                             ("Example", "https://example.com"),
@@ -641,13 +731,18 @@ impl eframe::App for App {
                             ("Rust", "https://www.rust-lang.org"),
                             ("Wikipedia", "https://en.wikipedia.org"),
                         ] {
-                            if ui.button(label).clicked() {
+                            if ui
+                                .add(
+                                    egui::Button::new(label)
+                                        .corner_radius(egui::CornerRadius::same(20))
+                                        .min_size(egui::Vec2::new(120.0, 40.0)),
+                                )
+                                .clicked()
+                            {
                                 self.navigate(url);
                             }
                         }
                     });
-                    ui.add_space(24.0);
-                    ui.label(egui::RichText::new("HTML + CSS + layout + painting in Rust. No Chromium, no JavaScript — scripts are not executed.").size(13.0).color(egui::Color32::from_gray(130)));
                 });
             }
         });
@@ -896,7 +991,14 @@ fn paint_box(
             run.color[3],
         )
         .gamma_multiply(opacity);
-        painter.text(pos, egui::Align2::LEFT_TOP, &run.text, font, color);
+        painter.text(pos, egui::Align2::LEFT_TOP, &run.text, font.clone(), color);
+        if run.bold {
+            // The default font has no bold variant; embolden by
+            // painting the run once more, offset by a fraction of
+            // a pixel.
+            let bold_pos = egui::Pos2::new(pos.x + 0.8, pos.y);
+            painter.text(bold_pos, egui::Align2::LEFT_TOP, &run.text, font, color);
+        }
     }
 }
 

@@ -8,11 +8,20 @@ fn hero_title_clamp() {
     for r in &sheet.rules {
         eprintln!("  rule decls: {:?}", r.declarations);
     }
-    let (_, doc) = parse_document("<html><body><h1 class=\"bu-hero-title\"><span>Hi</span></h1></body></html>");
+    let (_, doc) = parse_document(
+        "<html><body><h1 class=\"bu-hero-title\"><span>Hi</span></h1></body></html>",
+    );
     let styles = compute_styles(&doc, &sheet, 1100.0);
     for (id, s) in &styles {
         eprintln!("id={} font_size={} display={}", id, s.font_size, s.display);
     }
     let h1 = styles.iter().find(|(_, s)| s.font_size > 30.0);
-    assert!(h1.is_some(), "h1 should get clamp() font-size ~51.7, got {:?}", styles.iter().map(|(i, s)| (*i, s.font_size)).collect::<Vec<_>>());
+    assert!(
+        h1.is_some(),
+        "h1 should get clamp() font-size ~51.7, got {:?}",
+        styles
+            .iter()
+            .map(|(i, s)| (*i, s.font_size))
+            .collect::<Vec<_>>()
+    );
 }
