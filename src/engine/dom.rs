@@ -3,7 +3,7 @@
 //! matches against and what layout turns into boxes.
 
 use ego_tree::NodeRef;
-use scraper::{Html, Selector, node::Node};
+use scraper::{ElementRef, Html, Selector, node::Node};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Dom {
@@ -16,6 +16,8 @@ pub struct Element {
     pub tag: String,
     pub attrs: Vec<(String, String)>,
     pub children: Vec<Dom>,
+    /// Full `<svg>...</svg>` markup for inline SVG elements.
+    pub svg_source: Option<String>,
 }
 
 impl Element {
@@ -76,12 +78,36 @@ pub fn parse_document(html: &str) -> (String, Element) {
 
 fn node_to_element(node: NodeRef<'_, Node>) -> Element {
     let el = node.value().as_element().expect("element node");
+    let tag = el.name().to_ascii_lowercase();
+    // Script/style/template contents are never rendered.
+    if matches!(tag.as_str(), "script" | "style" | "noscript" | "template") {
+        return Element {
+            tag,
+            attrs: Vec::new(),
+            children: Vec::new(),
+            svg_source: None,
+        };
+    }
+    let svg_source = if tag == "svg" {
+        let attrs: Vec<String> = el
+            .attrs()
+            .map(|(k, v)| format!(r#" {k}="{v}""#))
+            .collect();
+        Some(format!(
+            "<svg{}>{}</svg>",
+            attrs.join(""),
+            ElementRef::wrap(node).map_or_default(|r| r.inner_html())
+        ))
+    } else {
+        None
+    };
     Element {
-        tag: el.name().to_ascii_lowercase(),
+        tag,
         attrs: el
             .attrs()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect(),
+        svg_source,
         children: node
             .children()
             .map(|child| match child.value() {

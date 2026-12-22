@@ -118,13 +118,20 @@ fn layout_element(
     *next_id += 1;
     let mut boxed = LayoutBox::leaf(*next_id - 1, &el.tag, style.clone());
     boxed.href = el.attr("href").map(str::to_string);
-    if el.tag == "img" {
+    if el.tag == "img" || el.tag == "svg" {
         let (w, h) = image_size(el, style, available_width);
         boxed.x = x;
         boxed.y = y;
         boxed.width = w;
         boxed.height = h;
-        boxed.image_src = el.attr("src").map(str::to_string);
+        if el.tag == "img" {
+            boxed.image_src = el.attr("src").map(str::to_string);
+        } else if let Some(svg) = &el.svg_source {
+            boxed.image_src = Some(format!("svg:{svg}"));
+        }
+        // Consume ids for descendants (e.g. <path> in <svg>) so
+        // sibling style lookups stay in sync with compute_styles.
+        skip_ids(el, next_id);
         return boxed;
     }
 

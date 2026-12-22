@@ -56,6 +56,7 @@ struct Tab {
     history_index: Option<usize>,
     page: Option<LoadedPage>,
     layout: Option<Layout>,
+    layout_width: f32,
     search_result: Option<SearchOutcome>,
     error: Option<String>,
     status: Option<String>,
@@ -225,9 +226,15 @@ impl App {
         };
         let zoom = self.profile.settings.zoom.max(0.1);
         let width = (ctx.viewport_rect().width() / zoom).max(320.0);
+        self.tab_mut().layout_width = width;
         let styles = compute_styles(&page.dom, &page.css, width);
         let measurer = EguiMeasurer { ctx };
-        self.tab_mut().layout = Some(layout_document(&page.dom, &styles, width, &measurer));
+        let layout = layout_document(&page.dom, &styles, width, &measurer);
+        // Rasterize inline SVGs at their laid-out sizes.
+        if self.profile.settings.load_images {
+            collect_svg_textures(ctx, &layout.root, &mut self.textures);
+        }
+        self.tab_mut().layout = Some(layout);
         if !self.profile.settings.load_images {
             return;
         }
@@ -249,6 +256,53 @@ impl App {
             }
         }
     }
+}
+
+/// Walk a layout tree and rasterize inline SVG boxes with resvg.
+fn collect_svg_textures(
+    ctx: &egui::Context,
+    box_: &LayoutBox,
+    textures: &mut HashMap<String, egui::TextureHandle>,
+) {
+    if let Some(src) = &box_.image_src {
+        if let Some(svg) = src.strip_prefix("svg:") {
+            let key = src.clone();
+            if !textures.contains_key(&key) {
+                let w = (box_.width.max(1.0) * 2.0) as u32;
+                let h = (box_.height.max(1.0) * 2.0) as u32;
+                if let Some(pixmap) = render_svg(svg, w, h) {
+                    let color = egui::ColorImage::from_rgba_unmultiplied(
+                        [w as usize, h as usize],
+                        pixmap.data(),
+                    );
+                    textures.insert(
+                        key,
+                        ctx.load_texture(
+                            format!("svg:{}", w),
+                            color,
+                            egui::TextureOptions::default(),
+                        ),
+                    );
+                }
+            }
+        }
+    }
+    for child in &box_.children {
+        collect_svg_textures(ctx, child, textures);
+    }
+}
+
+fn render_svg(svg: &str, w: u32, h: u32) -> Option<tiny_skia::Pixmap> {
+    let tree = usvg::Tree::from_str(svg, &usvg::Options::default()).ok()?;
+    let mut pixmap = tiny_skia::Pixmap::new(w, h)?;
+    let scale = (w as f32 / tree.size().width().max(1.0))
+        .min(h as f32 / tree.size().height().max(1.0));
+    resvg::render(
+        &tree,
+        tiny_skia::Transform::from_scale(scale, scale),
+        &mut pixmap.as_mut(),
+    );
+    Some(pixmap)
 }
 
 fn is_download(url: &str) -> bool {
@@ -335,7 +389,13 @@ impl eframe::App for App {
                 }
             }
         }
-        if self.tab_mut().page.is_some() && self.tab_mut().layout.is_none() {
+        // Rebuild the layout when the viewport width changes
+        // (window resize, first-frame race) so the page never
+        // stays laid out for a stale size.
+        let vw = (ctx.viewport_rect().width() / self.profile.settings.zoom.max(0.1)).max(320.0);
+        if self.tab_mut().page.is_some()
+            && (self.tab_mut().layout.is_none() || (vw - self.tab_mut().layout_width).abs() > 2.0)
+        {
             self.build_layout(ctx);
         }
         let animations_on = self.profile.settings.animations;
@@ -807,6 +867,7 @@ impl Tab {
             address: self.address.clone(),
             page: self.page.clone(),
             layout: self.layout.clone(),
+            layout_width: self.layout_width,
             search_result: self.search_result.clone(),
             error: self.error.clone(),
             status: self.status.clone(),
@@ -818,6 +879,7 @@ struct TabSnapshot {
     address: String,
     page: Option<LoadedPage>,
     layout: Option<Layout>,
+    layout_width: f32,
     search_result: Option<SearchOutcome>,
     error: Option<String>,
     status: Option<String>,
@@ -1008,6 +1070,9 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1900.0, 1000.0])
             .with_title("Liqiud"),
+        // No persisted window/scroll state: every launch starts
+        // fresh at the top of the page.
+        persistence_path: None,
         ..Default::default()
     };
     eframe::run_native(
