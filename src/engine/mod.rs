@@ -11,6 +11,8 @@ pub mod css;
 pub mod dom;
 pub mod layout;
 pub mod page;
+#[cfg(feature = "js")]
+pub mod js;
 pub mod style;
 
 pub use css::{Stylesheet, parse_stylesheet};

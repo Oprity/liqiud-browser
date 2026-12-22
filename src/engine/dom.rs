@@ -79,15 +79,10 @@ pub fn parse_document(html: &str) -> (String, Element) {
 fn node_to_element(node: NodeRef<'_, Node>) -> Element {
     let el = node.value().as_element().expect("element node");
     let tag = el.name().to_ascii_lowercase();
-    // Script/style/template contents are never rendered.
-    if matches!(tag.as_str(), "script" | "style" | "noscript" | "template") {
-        return Element {
-            tag,
-            attrs: Vec::new(),
-            children: Vec::new(),
-            svg_source: None,
-        };
-    }
+    // Script/style/template contents are kept in the DOM (the JS
+    // engine reads <script> text) but are never rendered; layout
+    // skips these elements entirely.
+    let _ = &tag;
     let svg_source = if tag == "svg" {
         let attrs: Vec<String> = el
             .attrs()
@@ -118,6 +113,20 @@ fn node_to_element(node: NodeRef<'_, Node>) -> Element {
             .filter(|n| !matches!(n, Dom::Text(t) if t.trim().is_empty()))
             .collect(),
     }
+}
+
+/// Parse an HTML fragment into a list of DOM nodes.
+pub fn parse_fragment(html: &str) -> Vec<Dom> {
+    let doc = Html::parse_document(&format!("<div>{html}</div>"));
+    let root = doc.root_element();
+    root.children()
+        .map(|child| match child.value() {
+            Node::Text(text) => Dom::Text(text.text.as_ref().to_string()),
+            Node::Element(_) => Dom::Element(node_to_element(child)),
+            _ => Dom::Text(String::new()),
+        })
+        .filter(|n| !matches!(n, Dom::Text(t) if t.trim().is_empty()))
+        .collect()
 }
 
 /// Collect the contents of all `<style>` elements, in document order.

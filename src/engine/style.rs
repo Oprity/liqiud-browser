@@ -76,7 +76,9 @@ impl Length {
                 .map(|l| l.resolve(viewport_width))
                 .collect();
             if !vals.is_empty() {
-                return Some(Length::Px(vals.into_iter().fold(f32::NEG_INFINITY, f32::max)));
+                return Some(Length::Px(
+                    vals.into_iter().fold(f32::NEG_INFINITY, f32::max),
+                ));
             }
         }
         if let Some(inner) = v.strip_prefix("calc(").and_then(|s| s.strip_suffix(')')) {
@@ -491,17 +493,27 @@ fn apply_declaration(style: &mut ComputedStyle, decl: &Declaration, viewport_wid
         "padding-left" => style.padding.left = Length::parse(v).unwrap_or(Length::Px(0.0)),
         "margin-inline" => {
             let parts: Vec<&str> = v.split_whitespace().collect();
-            style.margin.left = Length::parse(parts.first().copied().unwrap_or("0")).unwrap_or(Length::Px(0.0));
-            style.margin.right =
-                Length::parse(parts.get(1).copied().unwrap_or(parts.first().copied().unwrap_or("0")))
-                    .unwrap_or(Length::Px(0.0));
+            style.margin.left =
+                Length::parse(parts.first().copied().unwrap_or("0")).unwrap_or(Length::Px(0.0));
+            style.margin.right = Length::parse(
+                parts
+                    .get(1)
+                    .copied()
+                    .unwrap_or(parts.first().copied().unwrap_or("0")),
+            )
+            .unwrap_or(Length::Px(0.0));
         }
         "margin-block" => {
             let parts: Vec<&str> = v.split_whitespace().collect();
-            style.margin.top = Length::parse(parts.first().copied().unwrap_or("0")).unwrap_or(Length::Px(0.0));
-            style.margin.bottom =
-                Length::parse(parts.get(1).copied().unwrap_or(parts.first().copied().unwrap_or("0")))
-                    .unwrap_or(Length::Px(0.0));
+            style.margin.top =
+                Length::parse(parts.first().copied().unwrap_or("0")).unwrap_or(Length::Px(0.0));
+            style.margin.bottom = Length::parse(
+                parts
+                    .get(1)
+                    .copied()
+                    .unwrap_or(parts.first().copied().unwrap_or("0")),
+            )
+            .unwrap_or(Length::Px(0.0));
         }
         "border" => apply_border(style, v),
         "border-width" => style.border_width = parse_sides(v),

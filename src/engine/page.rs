@@ -26,7 +26,9 @@ pub fn load(url: &str) -> Result<LoadedPage> {
     }
     let base = Url::parse(&fetched.final_url)
         .unwrap_or_else(|_| Url::parse("https://example.com/").expect("static url"));
-    let (title, dom) = dom::parse_document(&fetched.body);
+    let (title, mut dom) = dom::parse_document(&fetched.body);
+    #[cfg(feature = "js")]
+    super::js::run_scripts(&mut dom, &fetched.final_url);
 
     // Styles: inline <style> first, then linked stylesheets.
     let mut sheet = Stylesheet::default();

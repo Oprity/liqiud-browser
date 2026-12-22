@@ -118,6 +118,11 @@ fn layout_element(
     *next_id += 1;
     let mut boxed = LayoutBox::leaf(*next_id - 1, &el.tag, style.clone());
     boxed.href = el.attr("href").map(str::to_string);
+    if matches!(el.tag.as_str(), "script" | "style" | "noscript" | "template") {
+        // Never rendered; consume descendant ids to stay in sync.
+        skip_ids(el, next_id);
+        return boxed;
+    }
     if el.tag == "img" || el.tag == "svg" {
         let (w, h) = image_size(el, style, available_width);
         boxed.x = x;
@@ -184,15 +189,36 @@ fn layout_element(
         probe_box.x = x + margin_l;
         let _ = match style.display.as_str() {
             "flex" | "inline-flex" => layout_flex(
-                el, style, map, &mut probe_next, content_w, content_x, content_y, measurer,
+                el,
+                style,
+                map,
+                &mut probe_next,
+                content_w,
+                content_x,
+                content_y,
+                measurer,
                 &mut probe_box,
             ),
             "grid" => layout_grid(
-                el, style, map, &mut probe_next, content_w, content_x, content_y, measurer,
+                el,
+                style,
+                map,
+                &mut probe_next,
+                content_w,
+                content_x,
+                content_y,
+                measurer,
                 &mut probe_box,
             ),
             _ => layout_flow(
-                el, style, map, &mut probe_next, content_w, content_x, content_y, measurer,
+                el,
+                style,
+                map,
+                &mut probe_next,
+                content_w,
+                content_x,
+                content_y,
+                measurer,
                 &mut probe_box,
             ),
         };

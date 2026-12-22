@@ -295,8 +295,8 @@ fn collect_svg_textures(
 fn render_svg(svg: &str, w: u32, h: u32) -> Option<tiny_skia::Pixmap> {
     let tree = usvg::Tree::from_str(svg, &usvg::Options::default()).ok()?;
     let mut pixmap = tiny_skia::Pixmap::new(w, h)?;
-    let scale = (w as f32 / tree.size().width().max(1.0))
-        .min(h as f32 / tree.size().height().max(1.0));
+    let scale =
+        (w as f32 / tree.size().width().max(1.0)).min(h as f32 / tree.size().height().max(1.0));
     resvg::render(
         &tree,
         tiny_skia::Transform::from_scale(scale, scale),
@@ -438,7 +438,7 @@ impl eframe::App for App {
         egui::TopBottomPanel::top("chrome")
             .frame(
                 egui::Frame::new()
-                    .fill(egui::Color32::from_rgb(32, 33, 36))
+                    .fill(egui::Color32::from_rgb(222, 225, 230))
                     .inner_margin(egui::Margin::symmetric(8, 4)),
             )
             .show(ctx, |ui| {
@@ -458,14 +458,10 @@ impl eframe::App for App {
                         let mut tab_clicked = false;
                         let resp = frame.show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                ui.label(
-                                    egui::RichText::new("●")
-                                        .color(ACCENT)
-                                        .size(9.0),
-                                );
+                                ui.label(egui::RichText::new("●").color(ACCENT).size(9.0));
                                 ui.label(
                                     egui::RichText::new(title)
-                                        .color(egui::Color32::from_gray(230))
+                                        .color(egui::Color32::from_rgb(32, 33, 36))
                                         .size(13.0),
                                 );
                                 if ui.small_button("×").clicked() {
@@ -532,42 +528,41 @@ impl eframe::App for App {
                     {
                         action = Some("bookmark");
                     }
-                    let menu_resp = ui.add(
-                        egui::Button::new("⋮").corner_radius(egui::CornerRadius::same(16)),
-                    );
+                    let menu_resp =
+                        ui.add(egui::Button::new("⋮").corner_radius(egui::CornerRadius::same(16)));
                     egui::containers::Popup::menu(&menu_resp).show(|ui| {
-                                ui.set_min_width(260.0);
-                                ui.label(egui::RichText::new("Liqiud").strong());
-                                ui.label("Signed in as iiSFAH");
-                                ui.separator();
-                                if ui.button("History").clicked() {
-                                    menu_action = Some("history");
-                                }
-                                if ui.button("Downloads").clicked() {
-                                    menu_action = Some("downloads");
-                                }
-                                ui.separator();
-                                ui.horizontal(|ui| {
-                                    ui.label("Zoom");
-                                    if ui.button("−").clicked() {
-                                        menu_action = Some("zoom_out");
-                                    }
-                                    ui.label(format!(
-                                        "{}%",
-                                        (self.profile.settings.zoom * 100.0).round() as i32
-                                    ));
-                                    if ui.button("+").clicked() {
-                                        menu_action = Some("zoom_in");
-                                    }
-                                });
-                                ui.separator();
-                                if ui.button("Settings").clicked() {
-                                    menu_action = Some("settings");
-                                }
-                                if ui.button("Flags").clicked() {
-                                    menu_action = Some("flags");
-                                }
-                            });
+                        ui.set_min_width(260.0);
+                        ui.label(egui::RichText::new("Liqiud").strong());
+                        ui.label("Signed in as iiSFAH");
+                        ui.separator();
+                        if ui.button("History").clicked() {
+                            menu_action = Some("history");
+                        }
+                        if ui.button("Downloads").clicked() {
+                            menu_action = Some("downloads");
+                        }
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            ui.label("Zoom");
+                            if ui.button("−").clicked() {
+                                menu_action = Some("zoom_out");
+                            }
+                            ui.label(format!(
+                                "{}%",
+                                (self.profile.settings.zoom * 100.0).round() as i32
+                            ));
+                            if ui.button("+").clicked() {
+                                menu_action = Some("zoom_in");
+                            }
+                        });
+                        ui.separator();
+                        if ui.button("Settings").clicked() {
+                            menu_action = Some("settings");
+                        }
+                        if ui.button("Flags").clicked() {
+                            menu_action = Some("flags");
+                        }
+                    });
                 });
                 // Bookmarks bar
                 if self.profile.settings.show_bookmarks_bar && !self.profile.bookmarks.is_empty() {
@@ -753,9 +748,7 @@ impl eframe::App for App {
                 ui.label(status);
                 return;
             }
-            if let (Some(page), Some(layout)) =
-                (&tab_snapshot.page, &tab_snapshot.layout)
-            {
+            if let (Some(page), Some(layout)) = (&tab_snapshot.page, &tab_snapshot.layout) {
                 ui.heading(&page.title);
                 ui.label(egui::RichText::new(&page.url).color(egui::Color32::GRAY));
                 ui.separator();
@@ -769,7 +762,7 @@ impl eframe::App for App {
                     ui.heading(
                         egui::RichText::new("Liqiud")
                             .size(64.0)
-                            .color(egui::Color32::WHITE),
+                            .color(egui::Color32::from_rgb(32, 33, 36)),
                     );
                     ui.add_space(28.0);
                     let mut ntp_addr = self.tab_mut().address.clone();
@@ -1079,7 +1072,7 @@ fn main() -> eframe::Result {
         "Liqiud",
         options,
         Box::new(move |cc| {
-            let mut visuals = egui::Visuals::dark();
+            let mut visuals = egui::Visuals::light();
             visuals.window_corner_radius = egui::CornerRadius::same(10);
             visuals.widgets.noninteractive.corner_radius = egui::CornerRadius::same(8);
             visuals.widgets.active.corner_radius = egui::CornerRadius::same(8);

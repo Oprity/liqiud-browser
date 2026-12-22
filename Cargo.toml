@@ -20,7 +20,8 @@ required-features = ["gui"]
 
 [features]
 default = []
-gui = ["dep:eframe", "dep:egui", "dep:image", "dep:resvg", "dep:usvg", "dep:tiny-skia"]
+gui = ["dep:eframe", "dep:egui", "dep:image", "dep:resvg", "dep:usvg", "dep:tiny-skia", "js"]
+js = ["dep:boa_engine"]
 
 [dependencies]
 anyhow = "1"
@@ -39,6 +40,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 resvg = { version = "0.49", optional = true }
 usvg = { version = "0.49", optional = true }
 tiny-skia = { version = "0.12", optional = true }
+boa_engine = { version = "0.22", optional = true }
 
 [profile.release]
 opt-level = 3
