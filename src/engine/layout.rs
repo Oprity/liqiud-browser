@@ -559,6 +559,26 @@ fn layout_flex(
             "flex-end" | "right" => content_x + (content_w - total_w).max(0.0),
             _ => content_x,
         };
+        // Direct text runs were laid out left-aligned; apply
+        // justify-content to them as well (buttons, centered links).
+        if !boxed.text_runs.is_empty() {
+            let text_right = boxed
+                .text_runs
+                .iter()
+                .map(|r| r.x + r.width)
+                .fold(f32::MIN, f32::max)
+                - content_x;
+            let text_off = match style.justify_content.as_str() {
+                "center" => (content_w - text_right).max(0.0) / 2.0,
+                "flex-end" | "right" => (content_w - text_right).max(0.0),
+                _ => 0.0,
+            };
+            if text_off != 0.0 {
+                for run in &mut boxed.text_runs {
+                    run.x += text_off;
+                }
+            }
+        }
         let mut x = start_x;
         let mut max_h = 0.0f32;
         for (i, child) in children.iter_mut().enumerate() {
